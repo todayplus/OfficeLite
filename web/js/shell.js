@@ -510,9 +510,15 @@
         if (!isFiles(e)) return;
         e.preventDefault();
         depth = 0; this.dropOverlay.hidden = true;
-        const items = Array.from(e.dataTransfer.items || []).filter((i) => i.kind === 'file');
-        const handles = await Promise.all(items.map((i) => (i.getAsFileSystemHandle ? i.getAsFileSystemHandle().catch(() => null) : null)));
-        const files = items.map((i) => i.getAsFile());
+        // 끌어다 놓은 파일은 drop 이벤트 안에서(await 전에) 모두 꺼내야 함: 이벤트가 끝나면 브라우저가 비움
+        const dt = e.dataTransfer;
+        const items = Array.from(dt.items || []).filter((i) => i.kind === 'file');
+        let files = items.map((i) => i.getAsFile());
+        if (!files.some(Boolean)) { files = Array.from(dt.files || []); items.length = 0; }
+        const useHandles = !desk && OL.fileio.mode === 'fsa';
+        const hp = items.map((i) => { if (!useHandles || !i.getAsFileSystemHandle) return null; try { return i.getAsFileSystemHandle().catch(() => null); } catch (err) { return null; } });
+        const paths = desk && desk.pathForFile ? files.map((f) => (f ? desk.pathForFile(f) : null)) : [];
+        const handles = await Promise.all(hp);
         const t = this.activeTab();
         const imgs = files.filter((f) => f && /^image\//.test(f.type));
         if (imgs.length === files.length && t) {
@@ -525,10 +531,12 @@
           const f = files[i];
           if (!f) continue;
           let ref = null;
-          if (desk && desk.pathForFile) { const p = desk.pathForFile(f); if (p) ref = { kind: 'path', path: p }; }
+          if (paths[i]) ref = { kind: 'path', path: paths[i] };
           else if (handles[i] && handles[i].kind === 'file') ref = { kind: 'handle', handle: handles[i] };
-          list.push({ name: f.name, data: await f.arrayBuffer(), ref });
+          try { list.push({ name: f.name, data: await f.arrayBuffer(), ref }); }
+          catch (err) { OL.toast(`'${f.name}' 파일을 읽지 못했습니다. 폴더가 아닌 파일을 끌어다 놓으세요.`, 'error'); }
         }
+        if (!list.length) { if (!files.length) OL.toast('끌어다 놓은 파일을 읽지 못했습니다. [파일 열기]로 열어 보세요.', 'warn'); return; }
         this.openFiles(list);
       });
       window.addEventListener('resize', OL.raf(() => { const t = this.activeTab(); if (t && t.editor.renderSoon) t.editor.renderSoon(); }));
