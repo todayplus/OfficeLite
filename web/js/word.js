@@ -556,22 +556,94 @@ ${forPrint ? '.doc ' : ''}a{color:#0563c1;text-decoration:underline}
       const lineH = this.def.size * (96 / 72) * this.def.lh;
       return { mt, mb, mtRest: Math.max(p.mt, lines ? p.hd + lines * lineH + 6 : 0) };
     }
-    layout() {
+    layout(sync) {
       const p = this.page;
-      const { mt, mb, mtRest } = (this.eff = this.effMargins());
+      const { mt, mb } = (this.eff = this.effMargins());
       this.pageEl.style.paddingTop = mt + 'px';
       this.pageEl.style.paddingBottom = mb + 'px';
-      const H1 = p.h - mt - mb, H = p.h - mtRest - mb;
       const bh = this.body.offsetHeight;
-      const n = 1 + Math.max(0, Math.ceil((bh - 2 - H1) / H));
-      this.pageCount = n;
       this.pageEl.style.minHeight = Math.max(p.h, mt + bh + mb) + 'px';
-      let g = '';
-      for (let k = 1; k < n; k++) g += `<div class="wv-guide" style="top:${mt + H1 + (k - 1) * H}px"><span>${k + 1}쪽</span></div>`;
-      this.guides.innerHTML = g;
+      // 쪽 구분선은 모든 줄 위치를 재므로, 입력 중에는 잠깐 멈췄을 때 계산
+      clearTimeout(this._pgT);
+      if (sync || !this._pgReady) { this._pgReady = this.paginate() !== false; } else this._pgT = setTimeout(() => this.paginate(), 180);
       this.positionImgBox();
       if (!this.outlinePane.hidden) this.renderOutline();
       OL.emit('status');
+    }
+
+    paginate() {
+      if (!this.el.isConnected || !this.el.offsetParent) return false;
+      const p = this.page, { mt, mb, mtRest } = this.eff || this.effMargins();
+      const breaks = this.pageBreaks(p.h - mt - mb, p.h - mtRest - mb, this.body.offsetHeight);
+      this.pageCount = breaks.length + 1;
+      this.guides.innerHTML = breaks.map((b, k) => `<div class="wv-guide" style="top:${(mt + b.line).toFixed(1)}px"><span>${k + 2}쪽</span></div>`).join('');
+      OL.emit('status');
+    }
+    /**
+     * 쪽 나눔 위치 계산 (Word처럼): 줄은 둘로 나뉘지 않으므로 쪽 경계에 걸친 줄은 다음 쪽으로 넘기고,
+     * 직접 넣은 페이지 나누기도 반영. 반환값 y = 다음 쪽이 시작하는 본문 기준 위치, line = 구분선을 그릴 위치(줄 사이)
+     */
+    pageBreaks(H1, H, total) {
+      const z = this.zoom || 1, top0 = this.body.getBoundingClientRect().top;
+      const bands = [];
+      const add = (r) => { if (r.height > 0.5 && r.width > 0) bands.push([(r.top - top0) / z, (r.bottom - top0) / z]); };
+      const rg = document.createRange();
+      const tw = document.createTreeWalker(this.body, NodeFilter.SHOW_TEXT);
+      for (let n = tw.nextNode(); n; n = tw.nextNode()) {
+        if (!n.nodeValue.trim()) continue;
+        rg.selectNodeContents(n);
+        for (const r of rg.getClientRects()) add(r);
+      }
+      this.body.querySelectorAll('img,hr,p,h1,h2,h3,h4,h5,h6,li').forEach((el) => { if (el.tagName === 'IMG' || el.tagName === 'HR' || (!el.textContent.trim() && !el.querySelector('img,table'))) add(el.getBoundingClientRect()); });
+      bands.sort((a, b) => a[0] - b[0]);
+      const m = []; // 겹치는 줄(같은 줄의 여러 글자 조각, 표의 나란한 칸)을 하나로
+      for (const b of bands) { const l = m[m.length - 1]; if (l && b[0] < l[1] - 1) l[1] = Math.max(l[1], b[1]); else m.push([b[0], b[1]]); }
+      const forced = Array.from(this.body.querySelectorAll('.ol-pagebreak')).map((el) => { const r = el.getBoundingClientRect(); return [(r.top - top0) / z, (r.bottom - top0) / z]; });
+      // 문단(표 밖)마다 줄 위치: 첫 줄·끝 줄만 홀로 남지 않게(Word 기본값), 제목은 다음 문단과 함께
+      const blocks = [];
+      Array.from(this.body.querySelectorAll('p,h1,h2,h3,h4,h5,h6,li')).forEach((el) => {
+        if (el.closest('table') || el.querySelector('p,li')) return;
+        const r = el.getBoundingClientRect();
+        const lines = [];
+        const w2 = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        for (let n = w2.nextNode(); n; n = w2.nextNode()) { if (!n.nodeValue.trim()) continue; rg.selectNodeContents(n); for (const q of rg.getClientRects()) { const t = (q.top - top0) / z; if (q.height > 0.5 && !lines.some((x) => Math.abs(x - t) < 2)) lines.push(t); } }
+        lines.sort((a, b) => a - b);
+        blocks.push({ top: (r.top - top0) / z, bottom: (r.bottom - top0) / z, lines, head: /^H[1-6]$/.test(el.tagName) });
+      });
+      const blockAt = (y) => blocks.find((b) => b.lines.length && b.lines[0] < y && b.bottom > y);
+      const adjust = (y, start) => {
+        const b = blockAt(y);
+        if (b) {
+          const before = b.lines.filter((t) => t < y - 0.5).length, after = b.lines.length - before;
+          if (before === 1 && b.lines[0] > start + 1) y = b.lines[0]; // 첫 줄만 남으면 문단째 넘김
+          else if (after === 1 && before >= 3) y = b.lines[before - 1]; // 끝 줄만 넘어가면 한 줄 더 넘김
+        }
+        // 바로 앞이 제목이면 제목도 함께 넘김
+        for (let k = blocks.length - 1; k >= 0; k--) {
+          const c = blocks[k];
+          if (c.bottom > y + 0.5) continue;
+          if (c.head && c.lines.length && c.top > start + 1 && y - c.bottom < 40) y = Math.min(y, c.lines[0]);
+          break;
+        }
+        return y;
+      };
+      const out = [];
+      let start = 0, cap = H1, i = 0, f = 0;
+      while (start < total - 1 && out.length < 3000 && cap > 20) {
+        const limit = start + cap;
+        while (f < forced.length && forced[f][1] <= start + 0.5) f++;
+        if (f < forced.length && forced[f][0] < limit) { const y = forced[f][1]; out.push({ y, line: y }); start = y; cap = H; f++; continue; }
+        if (limit >= total - 0.5) break;
+        while (i < m.length && m[i][1] <= limit + 0.5) i++;
+        let y = limit;
+        if (i < m.length && m[i][0] < limit && m[i][0] > start + 1) y = m[i][0]; // 걸친 줄은 통째로 다음 쪽으로
+        y = adjust(y, start);
+        let j = i; while (j > 0 && m[j - 1][0] >= y - 0.5) j--;
+        const prev = j > 0 ? Math.min(m[j - 1][1], y) : y;
+        out.push({ y, line: y > prev ? (prev + y) / 2 : y });
+        start = y; cap = H;
+      }
+      return out;
     }
 
     /* ----- events ----- */
