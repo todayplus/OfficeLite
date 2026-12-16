@@ -99,7 +99,7 @@
     const p = j.page;
     const cw = p.w - p.ml - p.mr, ch = p.h - p.mt - p.mb;
     const G = p.ml + p.mr + 24;
-    root.innerHTML = `<style>${PREVIEW_CSS}${j.css}.cols{column-width:${cw}px;column-gap:${G}px;column-fill:auto;height:${ch}px;width:${cw}px;position:relative;z-index:1}</style><div class="strip"><div class="flowwrap" style="margin:${p.mt}px ${p.mr}px ${p.mb}px ${p.ml}px"><div class="bgs"></div><div class="cols doc">${j.body.replace(/<div class="ol-pagebreak"[^>]*><\/div>/g, '<div style="break-after:column"></div>')}</div></div></div>`;
+    root.innerHTML = `<style>${PREVIEW_CSS}${j.css}.cols{column-width:${cw}px;column-gap:${G}px;column-fill:auto;height:${ch}px;width:${cw}px;position:relative;z-index:1}</style><div class="strip"><div class="flowwrap" style="margin:${p.mt}px ${p.mr}px ${p.mb}px ${p.ml}px"><div class="bgs"></div><div class="cols doc">${j.firstHeader ? `<div class="ol-fphdr" style="margin-top:${-Math.max(0, p.mt - (p.hd || 0))}px;min-height:${Math.max(0, p.mt - (p.hd || 0))}px">${j.firstHeader}</div>` : ''}${j.body.replace(/<div class="ol-pagebreak"[^>]*><\/div>/g, '<div style="break-after:column"></div>')}</div></div></div>`;
     const cols = root.querySelector('.cols');
     await Promise.all(Array.from(cols.querySelectorAll('img')).map((i) => (i.complete ? null : new Promise((r) => { i.onload = i.onerror = r; }))));
     await OL.nextFrame();
@@ -110,9 +110,12 @@
     for (let i = 0; i < n; i++) {
       const left = i * (cw + G) - p.ml;
       bg += `<div class="page" style="position:absolute;left:${left}px;top:${-p.mt}px;width:${p.w}px;height:${p.h}px;z-index:0">`;
-      if (j.header) bg += `<div class="hdr" style="left:${p.ml}px;right:${p.mr}px;top:${Math.max(6, p.mt / 2 - 8)}px;text-align:center">${OL.esc(j.header.replace(/\s*\n\s*/g, ' '))}</div>`;
-      if (j.footer) bg += `<div class="ftr" style="left:${p.ml}px;right:${p.mr}px;bottom:${Math.max(6, p.mb / 2 - 8)}px">${OL.esc(j.footer.replace(/\s*\n\s*/g, ' '))}</div>`;
-      if (pn) { const t = pn.fmt === '-n-' ? `- ${i + 1} -` : pn.fmt === 'n/N' ? `${i + 1} / ${n}` : String(i + 1); bg += `<div class="pnum" style="${pn.pos === 'top' ? 'top' : 'bottom'}:${Math.max(6, (pn.pos === 'top' ? p.mt : p.mb) / 2 - 8)}px;left:${p.ml}px;right:${p.mr}px;text-align:${pn.align}">${t}</div>`; }
+      const fp = j.firstOnly && i === 0;
+      const hdrT = fp ? '' : j.header, ftrT = fp ? j.footerFirst : j.footer;
+      if (hdrT) bg += `<div class="hdr" style="left:${p.ml}px;right:${p.mr}px;top:${Math.max(6, p.mt / 2 - 8)}px;text-align:center">${OL.esc(hdrT.replace(/\s*\n\s*/g, ' '))}</div>`;
+      if (ftrT) bg += `<div class="ftr" style="left:${p.ml}px;right:${p.mr}px;bottom:${Math.max(6, p.mb / 2 - 8)}px">${OL.esc(ftrT.replace(/\s*\n\s*/g, ' '))}</div>`;
+      const pnHere = pn && (!j.firstOnly || !pn.where || !pn.where.length || pn.where.includes(fp ? 'first' : 'default'));
+      if (pnHere) { const t = pn.fmt === '-n-' ? `- ${i + 1} -` : pn.fmt === 'n/N' ? `${i + 1} / ${n}` : String(i + 1); bg += `<div class="pnum" style="${pn.pos === 'top' ? 'top' : 'bottom'}:${Math.max(6, (pn.pos === 'top' ? p.mt : p.mb) / 2 - 8)}px;left:${p.ml}px;right:${p.mr}px;text-align:${pn.align}">${t}</div>`; }
       bg += '</div>';
     }
     bgs.innerHTML = bg;
