@@ -1,13 +1,9 @@
-# 오피스 라이트 (OfficeLite) v1.0.0
+# 오피스 라이트 (OfficeLite) v1.0.1
 
 문서(.docx)·스프레드시트(.xlsx)·프레젠테이션(.pptx)을 **열고, 작성하고, 고치고, 저장하는** 가벼운 사무용 앱입니다.
 같은 코드로 **웹앱(PWA)** 과 **윈도우 앱(Electron)** 두 가지로 씁니다.
 
 © 2026 jkwoo. All rights reserved.
-
-- 웹앱: https://todayplus.github.io/OfficeLite/
-- 사용 설명서: https://todayplus.github.io/OfficeLite/manual.html
-- 윈도우 설치 파일: [Releases](https://github.com/todayplus/OfficeLite/releases)
 
 ## 주요 기능
 
@@ -60,7 +56,7 @@ npm start -- "C:\경로\보고서.docx"   # 파일을 열면서 실행
 ### 윈도우 설치 파일 만들기
 
 ```bash
-npm run dist     # dist/OfficeLite-Setup-1.0.0.exe, dist/OfficeLite-Portable-1.0.0.exe
+npm run dist     # dist/OfficeLite-Setup-1.0.1.exe, dist/OfficeLite-Portable-1.0.1.exe
 ```
 
 또는 GitHub에 `v1.0.0` 같은 태그를 올리면 **윈도우 앱 빌드** 워크플로가 설치 파일을 만들어 릴리스에 첨부합니다. Actions 탭에서 수동 실행하면 아티팩트로 내려받을 수 있습니다.
@@ -81,6 +77,11 @@ npm run dist     # dist/OfficeLite-Setup-1.0.0.exe, dist/OfficeLite-Portable-1.0
 - MS 엑셀에서 만든 차트·피벗·매크로, 파워포인트의 SmartArt·차트·애니메이션은 불러오지 못하며, 저장하면 빠질 수 있습니다. 해당 파일은 열 때 안내가 나옵니다.
 - 이 앱에서 만든 차트는 .xlsx에 그림으로 저장되고, 이 앱으로 다시 열면 편집 가능한 차트로 복원됩니다.
 - 코드 서명이 없는 설치 파일은 처음 실행할 때 윈도우 SmartScreen 경고가 나올 수 있습니다(추가 정보 → 실행).
+
+## 변경 내역
+
+- **v1.0.1** (2026-12-16): 파일을 창으로 끌어다 놓아도 열리지 않던 문제 수정. 읽지 못한 파일은 안내 메시지 표시.
+- **v1.0.0** (2026-12-16): 첫 공개.
 
 ## 라이선스
 
