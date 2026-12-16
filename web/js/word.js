@@ -7,7 +7,18 @@
   const PT = 96 / 72;
   const MM = 96 / 25.4;
   const px2pt = (px) => Math.round((px / PT) * 2) / 2;
-  const pxv = (s) => parseFloat(s) || 0;
+  /** 너비 값을 CSS로: 비율(%)은 그대로, 나머지는 px로 */
+  const cssLen = (s, fb) => { if (/%\s*$/.test(s || '')) return String(s).trim(); const v = pxv(s) || fb || 0; return v ? Math.round(v) + 'px' : ''; };
+  /** CSS 길이를 px로: docx-preview는 표·행 크기를 pt로 적으므로 단위를 반드시 환산 */
+  const UNIT_PX = { px: 1, pt: 96 / 72, pc: 16, in: 96, cm: 96 / 2.54, mm: 96 / 25.4, q: 96 / 101.6, em: 16, rem: 16 };
+  const pxv = (s) => {
+    if (s == null || s === '') return 0;
+    const m = /^\s*(-?\d*\.?\d+(?:e[-+]?\d+)?)\s*([a-z%]*)\s*$/i.exec(String(s));
+    if (!m) return parseFloat(s) || 0;
+    if (m[2] === '%') return 0; // 비율은 따로 처리 (cssLen)
+    const f = UNIT_PX[(m[2] || 'px').toLowerCase()];
+    return f ? parseFloat(m[1]) * f : parseFloat(m[1]) || 0;
+  };
   const firstFamily = (ff) => (ff || '').split(',')[0].trim().replace(/^['"]|['"]$/g, '');
   const KO_FONT = /맑은|고딕|굴림|돋움|바탕|궁서|명조|나눔|함초롬|한컴|HY|휴먼|Malgun|Gulim|Dotum|Batang|Gungsuh|Nanum|Noto Sans KR|Noto Serif KR|Noto Sans CJK|Apple SD|Pretendard|Spoqa|본고딕|본명조|KoPub|Source Han|D2Coding|Gothic|Mincho|Meiryo|SimSun|SimHei|YaHei|Yu Gothic|MS PGothic/i;
   const HANGUL = /[ᄀ-ᇿ㄰-㆏가-힯]/;
@@ -121,15 +132,39 @@ ${forPrint ? '.doc ' : ''}a{color:#0563c1;text-decoration:underline}
         if (id != null && abs[aid]) meta.num[id] = abs[aid];
       });
     }
+    // 첫 구역의 머리글·바닥글 종류(첫 페이지만 다르게 = titlePg)
+    const hfType = {}; // 'word/header2.xml' -> 'first' | 'default' | 'even'
+    let firstSect = '';
+    try {
+      const docXml = await zip.file('word/document.xml').async('string');
+      firstSect = (/<w:sectPr\b[\s\S]*?<\/w:sectPr>/.exec(docXml) || [''])[0];
+      const relsXml = zip.file('word/_rels/document.xml.rels') ? await zip.file('word/_rels/document.xml.rels').async('string') : '';
+      const rel = {};
+      relsXml.replace(/<Relationship\b[^>]*>/g, (t) => { const id = /\bId="([^"]+)"/.exec(t), tg = /\bTarget="([^"]+)"/.exec(t); if (id && tg) rel[id[1]] = 'word/' + tg[1].replace(/^\/?word\//, '').replace(/^\//, ''); return t; });
+      firstSect.replace(/<w:(header|footer)Reference\b[^>]*>/g, (t) => { const ty = /w:type="(\w+)"/.exec(t), id = /r:id="([^"]+)"/.exec(t); if (ty && id && rel[id[1]]) hfType[rel[id[1]]] = ty[1]; return t; });
+    } catch (e) { /* 구역 정보 없음 */ }
+    { const pm = /<w:pgMar\b[^>]*>/.exec(firstSect); if (pm) { const hv = /w:header="(\d+)"/.exec(pm[0]), fv = /w:footer="(\d+)"/.exec(pm[0]); if (hv) meta.hd = (+hv[1] / 1440) * 96; if (fv) meta.fd = (+fv[1] / 1440) * 96; } }
+    meta.titlePg = /<w:titlePg\s*\/>|<w:titlePg\s+w:val="(1|true|on)"\s*\/>/.test(firstSect);
+    const hasPage = (x) => /instrText[^>]*>\s*PAGE\b|w:instr="\s*PAGE\b/.test(x);
+    // 일반 쪽(둘째 쪽부터)의 머리글·바닥글 문단: 첫 페이지만 다른 문서를 저장할 때 그대로 되살리기 위해 보관
+    const parasOf = (x) => (x.match(/<w:p\b[\s\S]*?<\/w:p>/g) || []).filter((pp) => !hasPage(pp)).map((pp) => ({ t: (pp.match(/<w:t(?:\s[^>]*)?>[^<]*<\/w:t>/g) || []).map((t) => t.replace(/<[^>]+>/g, '')).join('').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&'), jc: ((/<w:jc w:val="(\w+)"/.exec(pp) || [])[1]) || '' }));
+    meta.other = { header: [], footer: [], rich: false };
+    meta.hasFirst = { header: Object.keys(hfType).some((k) => /header/.test(k) && hfType[k] === 'first'), footer: Object.keys(hfType).some((k) => /footer/.test(k) && hfType[k] === 'first') };
+    meta.pageNumWhere = new Set();
     // page number fields in headers / footers
     for (const name of Object.keys(zip.files)) {
       const m = /^word\/(header|footer)\d*\.xml$/.exec(name);
       if (!m) continue;
       const x = await zip.file(name).async('string');
-      if (/instrText[^>]*>\s*PAGE\b|w:instr="\s*PAGE\b/.test(x)) {
+      if (meta.titlePg && hfType[name] === 'default') {
+        meta.other[m[1]] = parasOf(x).filter((pp) => pp.t.trim());
+        if (/<w:drawing\b|<w:pict\b|<w:tbl\b/.test(x)) meta.other.rich = true;
+      }
+      if (hasPage(x)) {
         const total = /NUMPAGES/.test(x);
         const jc = /<w:jc w:val="(right|end)"/.test(x) ? 'right' : /<w:jc w:val="(left|start)"/.test(x) ? 'left' : 'center';
         meta.pageNum = { pos: m[1] === 'header' ? 'top' : 'bottom', align: jc, fmt: total ? 'n/N' : /[-–]\s*<\/w:t>/.test(x) ? '-n-' : 'n' };
+        meta.pageNumWhere.add(hfType[name] || 'default');
       }
     }
     return meta;
@@ -317,18 +352,19 @@ ${forPrint ? '.doc ' : ''}a{color:#0563c1;text-decoration:underline}
     table(t) {
       const cs = this.cs(t);
       const st = ['border-collapse:collapse'];
-      const tw = pxv(t.style.width) || t.offsetWidth;
-      if (tw) st.push(`width:${Math.round(tw)}px`);
+      const tw = cssLen(t.style.width, t.offsetWidth);
+      if (tw) st.push(`width:${tw}`);
       if (cs.marginLeft && pxv(cs.marginLeft) > 1) st.push(`margin-left:${Math.round(pxv(cs.marginLeft))}px`);
       if (cs.marginLeft === 'auto' && cs.marginRight === 'auto') st.push('margin-left:auto;margin-right:auto');
       let html = `<table style="${st.join(';')}">`;
       const cols = t.querySelectorAll(':scope > colgroup > col');
-      if (cols.length) { html += '<colgroup>' + Array.from(cols).map((c) => `<col style="width:${Math.round(pxv(c.style.width) || c.offsetWidth || 0)}px">`).join('') + '</colgroup>'; }
+      if (cols.length) { html += '<colgroup>' + Array.from(cols).map((c) => `<col style="width:${cssLen(c.style.width, c.offsetWidth) || 'auto'}">`).join('') + '</colgroup>'; }
       html += '<tbody>';
       for (const tr of t.rows) {
         const rh = pxv(tr.style.height);
         html += `<tr${rh ? ` style="height:${Math.round(rh)}px"` : ''}>`;
         for (const td of tr.cells) {
+          if (td.style.display === 'none') continue; // 세로 병합(vMerge)으로 가려진 칸
           const c = this.cs(td);
           const s = [];
           ['Top', 'Right', 'Bottom', 'Left'].forEach((side) => {
@@ -339,8 +375,8 @@ ${forPrint ? '.doc ' : ''}a{color:#0563c1;text-decoration:underline}
           const bg = OL.rgbToHex(c.backgroundColor);
           if (bg) s.push('background-color:' + bg);
           if (c.verticalAlign === 'middle' || c.verticalAlign === 'bottom') s.push('vertical-align:' + c.verticalAlign);
-          const w = pxv(td.style.width);
-          if (w) s.push(`width:${Math.round(w)}px`);
+          const w = cssLen(td.style.width);
+          if (w) s.push(`width:${w}`);
           const attrs = (td.colSpan > 1 ? ` colspan="${td.colSpan}"` : '') + (td.rowSpan > 1 ? ` rowspan="${td.rowSpan}"` : '');
           const inner = this.blocks(td.children);
           html += `<td${attrs} style="${s.join(';')}">${inner || '<p><br></p>'}</td>`;
@@ -456,7 +492,8 @@ ${forPrint ? '.doc ' : ''}a{color:#0563c1;text-decoration:underline}
       this.pnEl = h('div', { class: 'wv-pn', hidden: true });
       this.guides = h('div', { class: 'wv-guides' });
       this.imgBox = h('div', { class: 'wv-imgbox', hidden: true }, h('i', { class: 'nw' }), h('i', { class: 'ne' }), h('i', { class: 'sw' }), h('i', { class: 'se' }));
-      this.pageEl.append(this.headerEl, this.body, this.footerEl, this.pnEl, this.guides, this.imgBox);
+      this.hfNote = h('div', { class: 'wv-hfnote', hidden: true, title: 'Word의 "첫 페이지를 다르게" 설정입니다. [삽입] → 머리글/바닥글 → [첫 페이지만]으로 바꿀 수 있습니다.' });
+      this.pageEl.append(this.headerEl, this.hfNote, this.body, this.footerEl, this.pnEl, this.guides, this.imgBox);
       this.pagesEl.appendChild(this.pageEl);
       this.scroll.appendChild(this.pagesEl);
       this.el.append(this.outlinePane, this.scroll);
@@ -482,9 +519,18 @@ ${forPrint ? '.doc ' : ''}a{color:#0563c1;text-decoration:underline}
       this.layoutSoon();
     }
     contentWidth() { return this.page.w - this.page.ml - this.page.mr; }
+    otherText(kind) { const o = this.hf.other && this.hf.other[kind]; return o ? o.map((x) => x.t).filter((t) => t.trim()).join(' / ') : ''; }
     updateHF() {
       this.headerEl.hidden = !this.hf.header;
       this.footerEl.hidden = !this.hf.footer;
+      const fo = !!this.hf.firstOnly && (this.hf.header || this.otherText('header'));
+      this.hfNote.hidden = !fo;
+      if (fo) {
+        const rest = this.otherText('header');
+        this.hfNote.textContent = (this.hf.header ? '첫 페이지 머리글' : '첫 페이지 머리글 없음') + ' · 둘째 쪽부터: ' + (rest ? (rest.length > 40 ? rest.slice(0, 40) + '…' : rest) : '없음');
+        this.hfNote.style.left = this.page.ml + 'px';
+        this.hfNote.style.top = Math.max(2, this.page.hd - 20) + 'px';
+      }
       const pn = this.hf.pageNum;
       this.pnEl.hidden = !pn;
       if (pn) {
@@ -503,20 +549,25 @@ ${forPrint ? '.doc ' : ''}a{color:#0563c1;text-decoration:underline}
       const p = this.page;
       const hh = this.hf.header && !this.headerEl.hidden ? this.headerEl.offsetHeight : 0;
       const fh = this.hf.footer && !this.footerEl.hidden ? this.footerEl.offsetHeight : 0;
-      return { mt: Math.max(p.mt, hh ? p.hd + hh + 6 : 0), mb: Math.max(p.mb, fh ? p.fd + fh + 6 : 0) };
+      const mt = Math.max(p.mt, hh ? p.hd + hh + 6 : 0), mb = Math.max(p.mb, fh ? p.fd + fh + 6 : 0);
+      if (!this.hf.firstOnly) return { mt, mb, mtRest: mt };
+      // 둘째 쪽부터는 보관한 일반 머리글(대개 비어 있음) 기준
+      const lines = this.hf.other && this.hf.other.header ? this.hf.other.header.length : 0;
+      const lineH = this.def.size * (96 / 72) * this.def.lh;
+      return { mt, mb, mtRest: Math.max(p.mt, lines ? p.hd + lines * lineH + 6 : 0) };
     }
     layout() {
       const p = this.page;
-      const { mt, mb } = (this.eff = this.effMargins());
+      const { mt, mb, mtRest } = (this.eff = this.effMargins());
       this.pageEl.style.paddingTop = mt + 'px';
       this.pageEl.style.paddingBottom = mb + 'px';
-      const H = p.h - mt - mb;
+      const H1 = p.h - mt - mb, H = p.h - mtRest - mb;
       const bh = this.body.offsetHeight;
-      const n = Math.max(1, Math.ceil((bh - 2) / H));
+      const n = 1 + Math.max(0, Math.ceil((bh - 2 - H1) / H));
       this.pageCount = n;
       this.pageEl.style.minHeight = Math.max(p.h, mt + bh + mb) + 'px';
       let g = '';
-      for (let k = 1; k < n; k++) g += `<div class="wv-guide" style="top:${mt + k * H}px"><span>${k + 1}쪽</span></div>`;
+      for (let k = 1; k < n; k++) g += `<div class="wv-guide" style="top:${mt + H1 + (k - 1) * H}px"><span>${k + 1}쪽</span></div>`;
       this.guides.innerHTML = g;
       this.positionImgBox();
       if (!this.outlinePane.hidden) this.renderOutline();
@@ -1187,6 +1238,8 @@ ${forPrint ? '.doc ' : ''}a{color:#0563c1;text-decoration:underline}
             this.page.size = key || 'A4';
           }
         }
+        if (meta.hd) this.page.hd = meta.hd;
+        if (meta.fd) this.page.fd = meta.fd;
         this.applyPage();
         const tagDef = this.tagDefaults();
         const norm = new Normalizer(meta, tagDef, (d) => this.registerDataURL(d));
@@ -1204,7 +1257,14 @@ ${forPrint ? '.doc ' : ''}a{color:#0563c1;text-decoration:underline}
           if (this.headerEl.innerHTML.replace(/<p><br><\/p>/g, '').trim() === '') { this.headerEl.innerHTML = ''; this.hf.header = false; }
           if (this.footerEl.innerHTML.replace(/<p><br><\/p>/g, '').trim() === '') { this.footerEl.innerHTML = ''; this.hf.footer = false; }
         }
-        this.hf.pageNum = meta.pageNum ? { pos: meta.pageNum.pos, align: meta.pageNum.align, fmt: meta.pageNum.fmt } : null;
+        this.hf.pageNum = meta.pageNum ? { pos: meta.pageNum.pos, align: meta.pageNum.align, fmt: meta.pageNum.fmt, where: meta.titlePg ? Array.from(meta.pageNumWhere) : null } : null;
+        // 첫 페이지만 다른 머리글/바닥글: 편집 화면의 머리글은 첫 쪽 것, 둘째 쪽부터의 것은 따로 보관
+        this.hf.firstOnly = !!meta.titlePg;
+        // '첫 페이지 다르게'인데 첫 쪽용이 정의되지 않았으면 Word는 첫 쪽을 비워 둠
+        if (meta.titlePg && !meta.hasFirst.header) { this.headerEl.innerHTML = ''; this.hf.header = false; }
+        if (meta.titlePg && !meta.hasFirst.footer) { this.footerEl.innerHTML = ''; this.hf.footer = false; }
+        this.hf.other = meta.titlePg ? { header: meta.other.header, footer: meta.other.footer } : null;
+        if (meta.titlePg && meta.other.rich) this.importWarnHF = '둘째 쪽부터의 머리글·바닥글에 있는 그림·표는 글자만 남습니다.';
         const warn = [];
         if (zip.file('word/comments.xml')) warn.push('메모');
         const docXml = await zip.file('word/document.xml').async('string');
@@ -1213,6 +1273,7 @@ ${forPrint ? '.doc ' : ''}a{color:#0563c1;text-decoration:underline}
         if (/<c:chart /.test(docXml)) warn.push('차트');
         if (/<w:fldChar|<w:fldSimple/.test(docXml) && /TOC \\/.test(docXml)) warn.push('목차 필드');
         if (warn.length) this.importWarn = `이 문서의 ${warn.join('·')}은(는) 간단한 형태로 표시되거나 저장 시 빠질 수 있습니다.`;
+        if (this.importWarnHF) this.importWarn = (this.importWarn ? this.importWarn + ' ' : '') + this.importWarnHF;
       } finally {
         off.remove(); styleHost.remove();
       }
@@ -1275,15 +1336,30 @@ ${forPrint ? '.doc ' : ''}a{color:#0563c1;text-decoration:underline}
       };
       const hdrKids = this.hf.header && this.headerEl.innerText.trim() ? Array.from(H.htmlToContent(this.exportHTML(this.headerEl), opts)) : [];
       const ftrKids = this.hf.footer && this.footerEl.innerText.trim() ? Array.from(H.htmlToContent(this.exportHTML(this.footerEl), opts)) : [];
-      if (pn && pn.pos === 'top') hdrKids.push(pnPara());
-      if (pn && pn.pos !== 'top') ftrKids.push(pnPara());
+      const fo = !!this.hf.firstOnly;
+      // 첫 페이지만 다른 문서: 둘째 쪽부터 쓸 머리글·바닥글(보관해 둔 글자)
+      const otherParas = (kind) => ((this.hf.other && this.hf.other[kind]) || []).map((x) => new D.Paragraph({ alignment: x.jc === 'center' ? D.AlignmentType.CENTER : x.jc === 'right' || x.jc === 'end' ? D.AlignmentType.RIGHT : undefined, children: [new D.TextRun(x.t)] }));
+      const hdrRest = fo ? otherParas('header') : null, ftrRest = fo ? otherParas('footer') : null;
+      if (pn) {
+        const where = fo && pn.where && pn.where.length ? pn.where : ['first', 'default'];
+        const onFirst = !fo || where.includes('first'), onRest = fo && where.includes('default');
+        if (onFirst) (pn.pos === 'top' ? hdrKids : ftrKids).push(pnPara());
+        if (onRest) (pn.pos === 'top' ? hdrRest : ftrRest).push(pnPara());
+      }
       const sec = {
         properties: { page: { size: { width: twip(this.page.w), height: twip(this.page.h), orientation: this.page.landscape ? D.PageOrientation.LANDSCAPE : D.PageOrientation.PORTRAIT }, margin: { top: twip(this.page.mt), right: twip(this.page.mr), bottom: twip(this.page.mb), left: twip(this.page.ml), header: twip(this.page.hd), footer: twip(this.page.fd) } } },
         children: Array.from(children),
       };
       if (this.page.landscape) sec.properties.page.size = { width: twip(this.page.h), height: twip(this.page.w), orientation: D.PageOrientation.LANDSCAPE };
-      if (hdrKids.length) sec.headers = { default: new D.Header({ children: hdrKids }) };
-      if (ftrKids.length) sec.footers = { default: new D.Footer({ children: ftrKids }) };
+      if (fo) {
+        const blank = () => [new D.Paragraph({})];
+        sec.properties.titlePage = true;
+        sec.headers = { first: new D.Header({ children: hdrKids.length ? hdrKids : blank() }), default: new D.Header({ children: hdrRest.length ? hdrRest : blank() }) };
+        sec.footers = { first: new D.Footer({ children: ftrKids.length ? ftrKids : blank() }), default: new D.Footer({ children: ftrRest.length ? ftrRest : blank() }) };
+      } else {
+        if (hdrKids.length) sec.headers = { default: new D.Header({ children: hdrKids }) };
+        if (ftrKids.length) sec.footers = { default: new D.Footer({ children: ftrKids }) };
+      }
       const hs = (sz, before, after) => ({ run: { font: fontObj, size: sz * 2, bold: true, color: '000000' }, paragraph: { spacing: { before: before * 20, after: after * 20 }, keepNext: true } });
       const doc = new D.Document({
         creator: OL.settings.get('author', '') || OL.APP_NAME,
@@ -1318,20 +1394,39 @@ ${forPrint ? '.doc ' : ''}a{color:#0563c1;text-decoration:underline}
       const ftrText = this.hf.footer ? this.footerEl.innerText.trim().replace(/\s*\n\s*/g, ' ') : '';
       const pnContent = pn ? (pn.fmt === '-n-' ? '"- " counter(page) " -"' : pn.fmt === 'n/N' ? 'counter(page) " / " counter(pages)' : 'counter(page)') : null;
       const box = (pos, align) => (pos === 'top' ? '@top-' : '@bottom-') + (align === 'left' ? 'left' : align === 'right' ? 'right' : 'center');
-      let margin = '';
-      if (hdrText) margin += `@top-center{content:"${hdrText.replace(/"/g, '\\"')}";font-size:9pt;color:#444}`;
-      if (ftrText) margin += `@bottom-left{content:"${ftrText.replace(/"/g, '\\"')}";font-size:9pt;color:#444}`;
-      if (pn) margin += `${box(pn.pos, pn.align)}{content:${pnContent};font-size:9pt}`;
-      const html = this.inlineImages(this.body.innerHTML).replace(/<div class="ol-pagebreak"[^>]*><\/div>/g, '<div style="break-after:page"></div>');
+      const q = (t) => '"' + t.replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"';
+      const fo = !!this.hf.firstOnly;
+      let margin = '', first = '', prefix = '';
+      if (!fo) {
+        if (hdrText) margin += `@top-center{content:${q(hdrText)};font-size:9pt;color:#444}`;
+        if (ftrText) margin += `@bottom-left{content:${q(ftrText)};font-size:9pt;color:#444}`;
+        if (pn) margin += `${box(pn.pos, pn.align)}{content:${pnContent};font-size:9pt}`;
+      } else {
+        // 첫 쪽: 머리글을 실제 모양(로고·표 포함)으로 본문 앞에 놓고, 둘째 쪽부터는 보관한 일반 머리글·바닥글
+        const restH = this.otherText('header'), restF = this.otherText('footer');
+        if (restH) margin += `@top-center{content:${q(restH)};font-size:9pt;color:#444}`;
+        if (restF) margin += `@bottom-left{content:${q(restF)};font-size:9pt;color:#444}`;
+        const where = pn && pn.where && pn.where.length ? pn.where : ['first', 'default'];
+        if (pn && where.includes('default')) margin += `${box(pn.pos, pn.align)}{content:${pnContent};font-size:9pt}`;
+        if (this.hf.header && this.headerEl.textContent.trim() + this.headerEl.querySelectorAll('img').length) {
+          first += `margin-top:${mm(p.hd)};`;
+          prefix = `<div class="ol-fphdr" style="min-height:${Math.max(0, p.mt - p.hd).toFixed(1)}px">${this.inlineImages(this.headerEl.innerHTML)}</div>`;
+        }
+        first += '@top-center{content:none}@bottom-left{content:none}';
+        if (ftrText) first += `@bottom-left{content:${q(ftrText)};font-size:9pt;color:#444}`;
+        if (pn && !where.includes('first')) first += `${box(pn.pos, pn.align)}{content:none}`;
+        else if (pn && !where.includes('default')) first += `${box(pn.pos, pn.align)}{content:${pnContent};font-size:9pt}`;
+      }
+      const html = prefix + this.inlineImages(this.body.innerHTML).replace(/<div class="ol-pagebreak"[^>]*><\/div>/g, '<div style="break-after:page"></div>');
       const sizeCss = `${(p.w / MM).toFixed(1)}mm ${(p.h / MM).toFixed(1)}mm`;
       return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${OL.esc(this.tab ? this.tab.title : '')}</title><style>
-@page{size:${sizeCss};margin:${mm(p.mt)} ${mm(p.mr)} ${mm(p.mb)} ${mm(p.ml)};${margin}}
+@page{size:${sizeCss};margin:${mm(fo && this.eff ? this.eff.mtRest : p.mt)} ${mm(p.mr)} ${mm(p.mb)} ${mm(p.ml)};${margin}}${first ? `@page:first{${first}}` : ''}
 ${docCSS(this.def, true)}
 .doc td,.doc th{border-color:#000}
 </style></head><body><div class="doc">${html}</div></body></html>`;
     }
     printJob() {
-      return { kind: 'flow', html: this.printHTML(), page: { w: this.page.w, h: this.page.h, mt: (this.eff || this.page).mt, mb: (this.eff || this.page).mb, ml: this.page.ml, mr: this.page.mr }, header: this.hf.header ? this.headerEl.innerText.trim() : '', footer: this.hf.footer ? this.footerEl.innerText.trim() : '', pageNum: this.hf.pageNum, title: this.tab.title, css: docCSS(this.def, true), body: this.inlineImages(this.body.innerHTML) };
+      return { kind: 'flow', html: this.printHTML(), page: { w: this.page.w, h: this.page.h, mt: this.hf.firstOnly && this.eff ? this.eff.mtRest : this.page.mt, mb: this.page.mb, ml: this.page.ml, mr: this.page.mr, hd: this.page.hd }, header: this.hf.firstOnly ? this.otherText('header') : this.hf.header ? this.headerEl.innerText.trim() : '', footer: this.hf.firstOnly ? this.otherText('footer') : this.hf.footer ? this.footerEl.innerText.trim() : '', footerFirst: this.hf.firstOnly && this.hf.footer ? this.footerEl.innerText.trim() : null, firstHeader: this.hf.firstOnly && this.hf.header ? this.inlineImages(this.headerEl.innerHTML) : null, firstOnly: !!this.hf.firstOnly, pageNum: this.hf.pageNum, title: this.tab.title, css: docCSS(this.def, true), body: this.inlineImages(this.body.innerHTML) };
     }
 
     /* ----- recovery ----- */
@@ -1475,7 +1570,7 @@ ${docCSS(this.def, true)}
       st.undo = { disabled: !this.undoStack.length && !(this.cur && this.snapshot().b !== this.cur.b) };
       st.redo = { disabled: !this.redoStack.length };
       st.outline = !this.outlinePane.hidden;
-      st.hdr = this.hf.header; st.ftr = this.hf.footer;
+      st.hdr = this.hf.header; st.ftr = this.hf.footer; st.firstPg = !!this.hf.firstOnly;
       st.tableops = { disabled: !this.cellAtSel() };
       return st;
     }
@@ -1544,6 +1639,7 @@ ${docCSS(this.def, true)}
               { label: '머리글/바닥글', items: [
                 { t: 'big', id: 'hdr', icon: 'header', label: '머리글', cmd: () => { E.record(); E.hf.header = !E.hf.header; E.updateHF(); if (E.hf.header) E.headerEl.focus(); E.markDirty(); } },
                 { t: 'big', id: 'ftr', icon: 'footer', label: '바닥글', cmd: () => { E.record(); E.hf.footer = !E.hf.footer; E.updateHF(); if (E.hf.footer) E.footerEl.focus(); E.markDirty(); } },
+                { t: 'big', id: 'firstPg', icon: 'header', label: '첫 페이지만', title: '머리글·바닥글을 첫 페이지에만 표시 (Word의 "첫 페이지를 다르게")', cmd: () => { E.hf.firstOnly = !E.hf.firstOnly; E.hf.other = E.hf.firstOnly ? { header: [], footer: [] } : null; E.updateHF(); E.layoutSoon(); E.markDirty(); OL.emit('ribbon-state'); } },
                 { t: 'big', icon: 'pagenumber', label: '쪽 번호', menu: () => [{ label: '아래쪽 가운데', value: 'bottom:center' }, { label: '아래쪽 오른쪽', value: 'bottom:right' }, { label: '위쪽 오른쪽', value: 'top:right' }, { sep: true }, { header: '형식' }, { label: '1', value: 'fmt:n', checked: E.hf.pageNum && E.hf.pageNum.fmt === 'n' }, { label: '- 1 -', value: 'fmt:-n-', checked: E.hf.pageNum && E.hf.pageNum.fmt === '-n-' }, { label: '1 / 전체', value: 'fmt:n/N', checked: E.hf.pageNum && E.hf.pageNum.fmt === 'n/N' }, { sep: true }, { label: '쪽 번호 없애기', value: 'none' }], onMenu: (v) => {
                   if (v === 'none') E.hf.pageNum = null;
                   else if (v.startsWith('fmt:')) E.hf.pageNum = Object.assign({ pos: 'bottom', align: 'center' }, E.hf.pageNum || {}, { fmt: v.slice(4) });

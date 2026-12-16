@@ -287,6 +287,8 @@ table.kv.keys th{width:18%}
 .wv-body:empty::before,.wv-hf:empty::before{content:attr(data-ph);color:#aaa}
 .wv-hf{position:absolute;outline:none;font-size:9pt;color:#555;border:1px dashed transparent;min-height:18px;padding:1px 2px}
 .wv-hf:hover,.wv-hf:focus{border-color:#9db4dd}
+.wv-hfnote{position:absolute;z-index:3;font-size:11px;line-height:17px;padding:0 7px;border-radius:4px;background:#eef3fb;color:#3a5a8c;border:1px solid #c9d8ef;white-space:nowrap;max-width:70%;overflow:hidden;text-overflow:ellipsis;user-select:none;cursor:default}
+@media print{.wv-hfnote{display:none}}
 .wv-pn{position:absolute;font-size:9pt;color:#666;pointer-events:none}
 .ol-pagebreak{height:0;border-top:2px dashed #9db4dd;margin:14pt 0;position:relative;user-select:none}
 .ol-pagebreak::after{content:'페이지 나누기';position:absolute;left:50%;top:-9px;transform:translateX(-50%);background:var(--page);color:#7a8fb8;font:11px var(--font);padding:0 6px}
