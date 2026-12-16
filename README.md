@@ -1,4 +1,4 @@
-# 오피스 라이트 (OfficeLite) v1.0.1
+# 오피스 라이트 (OfficeLite) v1.0.2
 
 문서(.docx)·스프레드시트(.xlsx)·프레젠테이션(.pptx)을 **열고, 작성하고, 고치고, 저장하는** 가벼운 사무용 앱입니다.
 같은 코드로 **웹앱(PWA)** 과 **윈도우 앱(Electron)** 두 가지로 씁니다.
@@ -56,7 +56,7 @@ npm start -- "C:\경로\보고서.docx"   # 파일을 열면서 실행
 ### 윈도우 설치 파일 만들기
 
 ```bash
-npm run dist     # dist/OfficeLite-Setup-1.0.1.exe, dist/OfficeLite-Portable-1.0.1.exe
+npm run dist     # dist/OfficeLite-Setup-1.0.2.exe, dist/OfficeLite-Portable-1.0.2.exe
 ```
 
 또는 GitHub에 `v1.0.0` 같은 태그를 올리면 **윈도우 앱 빌드** 워크플로가 설치 파일을 만들어 릴리스에 첨부합니다. Actions 탭에서 수동 실행하면 아티팩트로 내려받을 수 있습니다.
@@ -80,6 +80,7 @@ npm run dist     # dist/OfficeLite-Setup-1.0.1.exe, dist/OfficeLite-Portable-1.0
 
 ## 변경 내역
 
+- **v1.0.2** (2026-12-16): 탭의 닫기(×) 단추가 눌리지 않던 문제 수정. 머리글(로고·주소 등)이 위 여백보다 크면 Word처럼 본문을 아래로 밀어 겹치지 않게 함.
 - **v1.0.1** (2026-12-16): 파일을 창으로 끌어다 놓아도 열리지 않던 문제 수정. 읽지 못한 파일은 안내 메시지 표시.
 - **v1.0.0** (2026-12-16): 첫 공개.
 

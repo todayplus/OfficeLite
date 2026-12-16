@@ -152,9 +152,11 @@
         const b = h('div', { class: 'tab doc-tab ' + TYPE_INFO[t.type].cls + (t.id === this.activeId ? ' active' : '') + (t.dirty ? ' dirty' : ''), role: 'tab', title: (t.ref && t.ref.kind === 'path' ? t.ref.path : t.fileName || t.title) + (t.dirty ? ' (저장 안 됨)' : '') });
         b.innerHTML = `<span class="tab-ic">${OL.icon(TYPE_INFO[t.type].icon)}</span><span class="tab-t"></span><span class="tab-dot"></span>`;
         b.querySelector('.tab-t').textContent = t.title;
+        // × 단추: 누르는 순간 탭 줄이 다시 그려지면 click이 사라지므로, 탭 활성화(mousedown)와 분리
         const x = h('button', { class: 'tab-x', title: '닫기 (Ctrl+W)', html: OL.icon('close'), onclick: (e) => { e.stopPropagation(); this.closeTab(t.id); } });
+        x.addEventListener('mousedown', (e) => { e.stopPropagation(); if (e.button === 0) e.preventDefault(); });
         b.appendChild(x);
-        b.addEventListener('mousedown', (e) => { if (e.button === 1) { e.preventDefault(); this.closeTab(t.id); } else if (e.button === 0) this.activate(t.id); });
+        b.addEventListener('mousedown', (e) => { if (e.button === 1) { e.preventDefault(); this.closeTab(t.id); } else if (e.button === 0 && t.id !== this.activeId) this.activate(t.id); });
         b.addEventListener('contextmenu', async (e) => { e.preventDefault(); const v = await OL.menu([{ label: '저장', value: 'save', icon: 'save' }, { label: '다른 이름으로 저장', value: 'saveas', icon: 'saveas' }, { sep: true }, { label: '닫기', value: 'close', icon: 'close' }, { label: '다른 탭 모두 닫기', value: 'others' }], { x: e.clientX, y: e.clientY }); if (v === 'save') this.save(t); else if (v === 'saveas') this.save(t, true); else if (v === 'close') this.closeTab(t.id); else if (v === 'others') { for (const o of this.tabs.slice()) if (o !== t) { if (!(await this.closeTab(o.id))) break; } } });
         ts.appendChild(b);
       });

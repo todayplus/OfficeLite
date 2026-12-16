@@ -498,15 +498,25 @@ ${forPrint ? '.doc ' : ''}a{color:#0563c1;text-decoration:underline}
       }
     }
     layoutSoon() { if (!this._lay) this._lay = OL.raf(() => this.layout()); this._lay(); }
+    /** Word처럼 머리글/바닥글이 여백보다 크면 본문을 그만큼 밀어냄 */
+    effMargins() {
+      const p = this.page;
+      const hh = this.hf.header && !this.headerEl.hidden ? this.headerEl.offsetHeight : 0;
+      const fh = this.hf.footer && !this.footerEl.hidden ? this.footerEl.offsetHeight : 0;
+      return { mt: Math.max(p.mt, hh ? p.hd + hh + 6 : 0), mb: Math.max(p.mb, fh ? p.fd + fh + 6 : 0) };
+    }
     layout() {
       const p = this.page;
-      const H = p.h - p.mt - p.mb;
+      const { mt, mb } = (this.eff = this.effMargins());
+      this.pageEl.style.paddingTop = mt + 'px';
+      this.pageEl.style.paddingBottom = mb + 'px';
+      const H = p.h - mt - mb;
       const bh = this.body.offsetHeight;
       const n = Math.max(1, Math.ceil((bh - 2) / H));
       this.pageCount = n;
-      this.pageEl.style.minHeight = Math.max(p.h, p.mt + bh + p.mb) + 'px';
+      this.pageEl.style.minHeight = Math.max(p.h, mt + bh + mb) + 'px';
       let g = '';
-      for (let k = 1; k < n; k++) g += `<div class="wv-guide" style="top:${p.mt + k * H}px"><span>${k + 1}쪽</span></div>`;
+      for (let k = 1; k < n; k++) g += `<div class="wv-guide" style="top:${mt + k * H}px"><span>${k + 1}쪽</span></div>`;
       this.guides.innerHTML = g;
       this.positionImgBox();
       if (!this.outlinePane.hidden) this.renderOutline();
@@ -519,6 +529,7 @@ ${forPrint ? '.doc ' : ''}a{color:#0563c1;text-decoration:underline}
       eds.forEach((ed) => {
         ed.addEventListener('focus', () => { this.active = ed; try { document.execCommand('styleWithCSS', false, true); document.execCommand('defaultParagraphSeparator', false, 'p'); } catch (e) {} });
         ed.addEventListener('input', (e) => this.onInput(e));
+        ed.addEventListener('load', () => this.layoutSoon(), true); // 그림이 늦게 뜨면 높이 다시 계산
         ed.addEventListener('beforeinput', (e) => {
           if (e.inputType === 'historyUndo') { e.preventDefault(); this.undo(); }
           else if (e.inputType === 'historyRedo') { e.preventDefault(); this.redo(); }
@@ -1320,7 +1331,7 @@ ${docCSS(this.def, true)}
 </style></head><body><div class="doc">${html}</div></body></html>`;
     }
     printJob() {
-      return { kind: 'flow', html: this.printHTML(), page: { w: this.page.w, h: this.page.h, mt: this.page.mt, mb: this.page.mb, ml: this.page.ml, mr: this.page.mr }, header: this.hf.header ? this.headerEl.innerText.trim() : '', footer: this.hf.footer ? this.footerEl.innerText.trim() : '', pageNum: this.hf.pageNum, title: this.tab.title, css: docCSS(this.def, true), body: this.inlineImages(this.body.innerHTML) };
+      return { kind: 'flow', html: this.printHTML(), page: { w: this.page.w, h: this.page.h, mt: (this.eff || this.page).mt, mb: (this.eff || this.page).mb, ml: this.page.ml, mr: this.page.mr }, header: this.hf.header ? this.headerEl.innerText.trim() : '', footer: this.hf.footer ? this.footerEl.innerText.trim() : '', pageNum: this.hf.pageNum, title: this.tab.title, css: docCSS(this.def, true), body: this.inlineImages(this.body.innerHTML) };
     }
 
     /* ----- recovery ----- */
