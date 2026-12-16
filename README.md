@@ -1,1 +1,91 @@
-# OfficeLite
+# 오피스 라이트 (OfficeLite) v1.0.0
+
+문서(.docx)·스프레드시트(.xlsx)·프레젠테이션(.pptx)을 **열고, 작성하고, 고치고, 저장하는** 가벼운 사무용 앱입니다.
+같은 코드로 **웹앱(PWA)** 과 **윈도우 앱(Electron)** 두 가지로 씁니다.
+
+© 2026 jkwoo. All rights reserved.
+
+- 웹앱: https://todayplus.github.io/OfficeLite/
+- 사용 설명서: https://todayplus.github.io/OfficeLite/manual.html
+- 윈도우 설치 파일: [Releases](https://github.com/todayplus/OfficeLite/releases)
+
+## 주요 기능
+
+| 구분 | 기능 |
+|---|---|
+| 공통 | 탭으로 여러 파일 동시 작업 · 원본에 바로 저장 · 복구용 자동 백업 · 최근 파일 · 찾기/바꾸기 · 인쇄 미리보기·PDF 저장 · 다크 모드 · 화면 크기 조절 · 업무 서식 11종 |
+| 문서 | 글자·문단 서식, 제목 스타일, 목록, 표(병합·음영·테두리), 그림, 링크, 머리글/바닥글·쪽 번호, 용지·여백, 탐색 창, 글자 수, **문서 비교(변경 추적 .docx 저장)** |
+| 스프레드시트 | 수식(300여 개 함수: VLOOKUP·XLOOKUP·SUMIFS·COUNTIF 등), 자동 합계, 채우기 핸들, 셀 서식, 병합, 정렬, 필터, 틀 고정, 조건부 서식(데이터 막대·색조 포함), 드롭다운 목록, 중복 제거, 메모·링크, 차트 7종, 그림, CSV |
+| 프레젠테이션 | 슬라이드 레이아웃 7종, 테마 7종, 도형 24종, 텍스트 상자·그림·표, 맞춤 안내선·정렬·배분·회전, 발표자 노트, 슬라이드 쇼(발표자 노트·검은 화면), 유인물 인쇄 |
+| 앱 간 연계 | 시트 범위/차트 → 문서·슬라이드, 문서 제목 구조 → 슬라이드, 문서 표 → 시트, 슬라이드 개요 → 문서 |
+
+## 폴더 구성
+
+```
+OfficeLite/
+├─ web/                  웹앱 (GitHub Pages에 그대로 올리는 폴더)
+│  ├─ index.html         앱 화면
+│  ├─ manual.html        사용 설명서 (manual/ 에 화면 캡처)
+│  ├─ js/                앱 코드 (core·fileio·ui·print·word·compare·formula·excel*·ppt*·bridge·templates·shell)
+│  ├─ vendor/            오픈소스 라이브러리 (필요할 때만 불러옴)
+│  ├─ css/ icons/        스타일·아이콘
+│  ├─ manifest.webmanifest, sw.js   PWA 설치·오프라인
+│  └─ THIRD_PARTY_NOTICES.txt
+├─ electron/             윈도우 앱 (main.js, preload.js)
+├─ build/                앱 아이콘 (icon.ico, icon.png)
+├─ .github/workflows/    pages.yml (웹 배포), windows.yml (설치 파일 빌드)
+├─ package.json          Electron·electron-builder 설정 (파일 연결 docx/xlsx/pptx/csv)
+└─ THIRD_PARTY_NOTICES.txt
+```
+
+## 실행
+
+### 웹앱
+빌드가 필요 없습니다. `web` 폴더를 아무 정적 서버로 열면 됩니다.
+
+```bash
+npx http-server web -p 8080 -c-1   # 또는 npm run web
+```
+
+크롬·엣지에서는 연 파일에 바로 저장되고, 주소창의 설치 버튼으로 PC 앱처럼 설치할 수 있습니다(설치하면 .docx·.xlsx·.pptx 파일 연결도 됩니다).
+
+### 윈도우 앱 (개발 중 실행)
+
+```bash
+npm install
+npm start                       # 개발 실행
+npm start -- "C:\경로\보고서.docx"   # 파일을 열면서 실행
+```
+
+### 윈도우 설치 파일 만들기
+
+```bash
+npm run dist     # dist/OfficeLite-Setup-1.0.0.exe, dist/OfficeLite-Portable-1.0.0.exe
+```
+
+또는 GitHub에 `v1.0.0` 같은 태그를 올리면 **윈도우 앱 빌드** 워크플로가 설치 파일을 만들어 릴리스에 첨부합니다. Actions 탭에서 수동 실행하면 아티팩트로 내려받을 수 있습니다.
+
+## GitHub 배포
+
+1. 저장소(예: `todayplus/OfficeLite`)에 이 폴더를 올립니다.
+2. Settings → Pages → Source를 **GitHub Actions**로 바꿉니다.
+3. `main`에 올리면 **웹앱 배포** 워크플로가 `web` 폴더를 Pages에 배포합니다. (`web/_samples`는 제외)
+
+## 버전 올리기
+
+`package.json`의 `version`, `web/js/core.js`의 `OL.VERSION`, `web/sw.js`의 `CACHE` 이름, `web/manual.html`의 버전 표기를 함께 바꿉니다. `sw.js`의 `CACHE` 이름을 바꿔야 설치된 웹앱이 새 파일을 받습니다.
+
+## 알아 둘 점
+
+- .doc·.xls·.ppt(예전 형식)와 .hwp는 열지 않습니다.
+- MS 엑셀에서 만든 차트·피벗·매크로, 파워포인트의 SmartArt·차트·애니메이션은 불러오지 못하며, 저장하면 빠질 수 있습니다. 해당 파일은 열 때 안내가 나옵니다.
+- 이 앱에서 만든 차트는 .xlsx에 그림으로 저장되고, 이 앱으로 다시 열면 편집 가능한 차트로 복원됩니다.
+- 코드 서명이 없는 설치 파일은 처음 실행할 때 윈도우 SmartScreen 경고가 나올 수 있습니다(추가 정보 → 실행).
+
+## 라이선스
+
+앱 코드: © 2026 jkwoo. All rights reserved. (오픈소스 라이선스가 아닙니다)
+
+포함된 오픈소스 라이브러리: JSZip(MIT), docx-preview(Apache-2.0), docx(MIT), ExcelJS(MIT), formula.js(MIT), SSF(Apache-2.0), Chart.js(MIT), PptxGenJS(MIT), jsdiff(BSD-3-Clause), Electron(MIT). 전문은 `THIRD_PARTY_NOTICES.txt`에 있습니다.
+
+Microsoft, Word, Excel, PowerPoint, Microsoft 365는 Microsoft Corporation의 상표이며, 이 앱은 Microsoft와 관련이 없습니다.

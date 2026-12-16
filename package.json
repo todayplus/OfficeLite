@@ -1,0 +1,67 @@
+{
+  "name": "office-lite",
+  "productName": "오피스 라이트",
+  "version": "1.0.0",
+  "description": "문서(.docx)·스프레드시트(.xlsx)·프레젠테이션(.pptx)을 열고 편집하고 저장하는 가벼운 사무용 앱",
+  "author": "jkwoo",
+  "license": "UNLICENSED",
+  "private": true,
+  "main": "electron/main.js",
+  "scripts": {
+    "start": "electron .",
+    "web": "npx --yes http-server web -p 8080 -c-1",
+    "dist": "electron-builder --win nsis portable --x64",
+    "dist:dir": "electron-builder --win dir --x64"
+  },
+  "devDependencies": {
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "io.github.todayplus.officelite",
+    "productName": "오피스 라이트",
+    "executableName": "OfficeLite",
+    "copyright": "© 2026 jkwoo. All rights reserved.",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "electron/**",
+      "web/**",
+      "!web/_samples/**",
+      "package.json",
+      "THIRD_PARTY_NOTICES.txt"
+    ],
+    "extraResources": [
+      { "from": "THIRD_PARTY_NOTICES.txt", "to": "THIRD_PARTY_NOTICES.txt" }
+    ],
+    "fileAssociations": [
+      { "ext": "docx", "name": "Word Document", "description": "Word 문서", "role": "Editor", "icon": "build/icon.ico" },
+      { "ext": "xlsx", "name": "Excel Workbook", "description": "Excel 통합 문서", "role": "Editor", "icon": "build/icon.ico" },
+      { "ext": "pptx", "name": "PowerPoint Presentation", "description": "PowerPoint 프레젠테이션", "role": "Editor", "icon": "build/icon.ico" },
+      { "ext": "csv", "name": "CSV File", "description": "CSV 파일", "role": "Editor", "icon": "build/icon.ico" }
+    ],
+    "win": {
+      "icon": "build/icon.ico",
+      "target": [
+        { "target": "nsis", "arch": ["x64"] },
+        { "target": "portable", "arch": ["x64"] }
+      ],
+      "artifactName": "OfficeLite-${version}-${arch}-${target}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "오피스 라이트",
+      "artifactName": "OfficeLite-Setup-${version}.${ext}",
+      "uninstallDisplayName": "오피스 라이트"
+    },
+    "portable": {
+      "artifactName": "OfficeLite-Portable-${version}.${ext}"
+    }
+  }
+}
