@@ -7,6 +7,13 @@ const { contextBridge, ipcRenderer, webUtils } = require('electron');
 contextBridge.exposeInMainWorld('olDesktop', {
   platform: process.platform,
   getInitialFiles: () => ipcRenderer.invoke('ol:ready'),
+  // 탭을 다른 창으로 옮기기
+  detachTab: (tab, point, opts) => ipcRenderer.invoke('ol:detach-tab', tab, point, opts || {}),
+  getInitialTabs: () => ipcRenderer.invoke('ol:take-tabs'),
+  onReceiveTabs: (fn) => { ipcRenderer.on('ol:receive-tabs', (_e, list) => fn(list)); },
+  ackTabs: (token, ok) => ipcRenderer.send('ol:ack-tabs', token, !!ok),
+  registerWindow: (sid) => ipcRenderer.send('ol:register', sid),
+  liveWindows: () => ipcRenderer.invoke('ol:live-windows'),
   onOpenFiles: (fn) => { ipcRenderer.on('ol:open-files', (_e, list) => fn(list)); },
   onRequestClose: (fn) => { ipcRenderer.on('ol:request-close', () => fn()); },
   confirmClose: () => ipcRenderer.send('ol:confirm-close'),

@@ -28,6 +28,9 @@
       this.findbar = new OL.ui.FindBar(OL.$('#workspace'));
       OL.on('status', OL.raf(() => this.updateStatus()));
       OL.on('ribbon-state', OL.raf(() => this.updateRibbonState()));
+      this.sid = OL.uid('w'); // 창마다 다른 값: 복구 백업이 어느 창의 것인지 구분
+      if (desk && desk.registerWindow) desk.registerWindow(this.sid);
+      this.startHeartbeat();
       this.checkRecovery();
       this.renderRecent();
       this.startBackupTimer();
@@ -156,12 +159,173 @@
         const x = h('button', { class: 'tab-x', title: '닫기 (Ctrl+W)', html: OL.icon('close'), onclick: (e) => { e.stopPropagation(); this.closeTab(t.id); } });
         x.addEventListener('mousedown', (e) => { e.stopPropagation(); if (e.button === 0) e.preventDefault(); });
         b.appendChild(x);
+        b.dataset.tid = t.id;
+        b.addEventListener('pointerdown', (e) => this.tabPointerDown(e, t));
         b.addEventListener('mousedown', (e) => { if (e.button === 1) { e.preventDefault(); this.closeTab(t.id); } else if (e.button === 0 && t.id !== this.activeId) this.activate(t.id); });
         b.addEventListener('contextmenu', async (e) => { e.preventDefault(); const v = await OL.menu([{ label: '저장', value: 'save', icon: 'save' }, { label: '다른 이름으로 저장', value: 'saveas', icon: 'saveas' }, { sep: true }, { label: '닫기', value: 'close', icon: 'close' }, { label: '다른 탭 모두 닫기', value: 'others' }], { x: e.clientX, y: e.clientY }); if (v === 'save') this.save(t); else if (v === 'saveas') this.save(t, true); else if (v === 'close') this.closeTab(t.id); else if (v === 'others') { for (const o of this.tabs.slice()) if (o !== t) { if (!(await this.closeTab(o.id))) break; } } });
         ts.appendChild(b);
       });
       const add = h('button', { class: 'icon-btn tab-add', title: '새로 만들기', html: OL.icon('plus'), onclick: async (e) => { const v = await OL.menu([{ label: '새 문서', value: 'word', icon: 'word' }, { label: '새 스프레드시트', value: 'excel', icon: 'excel' }, { label: '새 프레젠테이션', value: 'ppt', icon: 'ppt' }, { sep: true }, { label: '파일 열기…', value: 'open', icon: 'open', shortcut: 'Ctrl+O' }], e.currentTarget); if (v === 'open') this.openPicker(); else if (v) this.newDoc(v); } });
       ts.appendChild(add);
+    },
+    /* ---------- 탭 끌기: 탭 줄 안에서는 순서 바꾸기, 창 밖(또는 탭 줄 아래로 멀리)에 놓으면 새 창 ---------- */
+    detachMode() {
+      if (desk) return desk.detachTab ? 'desk' : null;
+      return !OL.inArtifact && !OL.inFrame && typeof window.open === 'function' ? 'web' : null;
+    },
+    tabPointerDown(e, t) {
+      if (e.button !== 0 || e.pointerType === 'touch' || e.target.closest('.tab-x')) return;
+      const ts = this.tabstrip, sx = e.clientX, sy = e.clientY, pid = e.pointerId;
+      // 탭이 둘 이상이면 새 창으로, 데스크톱 앱에서는 하나뿐인 탭도 다른 창 위에 놓아 옮길 수 있음
+      const mode = this.detachMode();
+      const canDetach = typeof t.editor.serialize === 'function' && !!mode && (this.tabs.length > 1 || mode === 'desk');
+      let drag = null;
+      try { ts.setPointerCapture(pid); } catch (err) { /* 무시 */ }
+      const move = (ev) => {
+        if (ev.pointerId !== pid) return;
+        if (!drag) {
+          if (Math.hypot(ev.clientX - sx, ev.clientY - sy) < 6) return;
+          drag = this.startTabDrag(t);
+        }
+        this.moveTabDrag(drag, ev, canDetach);
+      };
+      const end = (ev) => {
+        if (ev.pointerId !== pid) return;
+        ts.removeEventListener('pointermove', move);
+        ts.removeEventListener('pointerup', end);
+        ts.removeEventListener('pointercancel', end);
+        document.removeEventListener('keydown', esc, true);
+        try { ts.releasePointerCapture(pid); } catch (err) { /* 무시 */ }
+        if (drag) this.endTabDrag(drag, ev, canDetach && ev.type === 'pointerup' && !drag.cancelled);
+      };
+      const esc = (ev) => { if (ev.key === 'Escape' && drag) { ev.preventDefault(); drag.cancelled = true; drag.ghost.classList.remove('out'); this.renderTabs(); } };
+      ts.addEventListener('pointermove', move);
+      ts.addEventListener('pointerup', end);
+      ts.addEventListener('pointercancel', end);
+      document.addEventListener('keydown', esc, true);
+    },
+    startTabDrag(t) {
+      const ghost = h('div', { class: 'tab-ghost ' + TYPE_INFO[t.type].cls });
+      const hint = this.tabs.length < 2 ? '다른 창 위에 놓으면 그 창으로' : desk ? '놓으면 새 창 · 다른 창 위면 그 창으로' : '놓으면 새 창으로 열림';
+      ghost.innerHTML = `<span class="tab-ic">${OL.icon(TYPE_INFO[t.type].icon)}</span><span class="gh-t"></span><span class="gh-hint">${hint}</span>`;
+      ghost.querySelector('.gh-t').textContent = t.title;
+      document.body.appendChild(ghost);
+      document.body.classList.add('tab-dragging');
+      const el = this.tabstrip.querySelector(`[data-tid="${t.id}"]`);
+      if (el) el.classList.add('dragging');
+      return { t, ghost, out: false, cancelled: false };
+    },
+    /** 창 밖이거나 탭 줄에서 아래로 멀리 끌었는가 (최대화한 창은 '밖'이 없으므로 아래로 끌어 내는 것도 인정) */
+    tabDragOut(ev) {
+      const sx = ev.screenX, sy = ev.screenY;
+      const outside = sx < window.screenX || sy < window.screenY || sx >= window.screenX + window.outerWidth || sy >= window.screenY + window.outerHeight;
+      const r = this.tabstrip.getBoundingClientRect();
+      return outside || ev.clientY > r.bottom + 70 || ev.clientY < r.top - 50;
+    },
+    moveTabDrag(d, ev, canDetach) {
+      if (d.cancelled) return;
+      d.ghost.style.left = ev.clientX + 12 + 'px';
+      d.ghost.style.top = ev.clientY + 10 + 'px';
+      d.out = canDetach && this.tabDragOut(ev);
+      d.ghost.classList.toggle('out', d.out);
+      if (d.out) return;
+      // 탭 줄 안: 놓을 자리로 탭을 옮김
+      const el = this.tabstrip.querySelector(`[data-tid="${d.t.id}"]`);
+      if (!el) return;
+      const others = Array.from(this.tabstrip.querySelectorAll('.doc-tab')).filter((x) => x !== el);
+      const before = others.find((x) => { const r = x.getBoundingClientRect(); return ev.clientX < r.left + r.width / 2; });
+      const add = this.tabstrip.querySelector('.tab-add');
+      const ref = before || add;
+      if (ref && el.nextSibling !== ref) this.tabstrip.insertBefore(el, ref);
+    },
+    endTabDrag(d, ev, allowDetach) {
+      d.ghost.remove();
+      document.body.classList.remove('tab-dragging');
+      if (d.cancelled) return this.renderTabs();
+      if (allowDetach && d.out) { this.renderTabs(); return this.detachTab(d.t, { x: Math.round(ev.screenX), y: Math.round(ev.screenY) }); }
+      // 순서 바꾸기 반영
+      const order = Array.from(this.tabstrip.querySelectorAll('.doc-tab')).map((x) => x.dataset.tid);
+      this.tabs.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+      this.renderTabs();
+    },
+    tabPayload(t) {
+      if (t.editor.endEdit) t.editor.endEdit();
+      if (t.editor.editing && t.editor.commitEdit) t.editor.commitEdit();
+      return { type: t.type, title: t.title, fileName: t.fileName || null, ref: t.ref || null, dirty: !!t.dirty, state: t.editor.serialize() };
+    },
+    async detachTab(t, pt) {
+      let payload;
+      try { payload = this.tabPayload(t); } catch (e) { console.error(e); OL.toast('이 탭은 새 창으로 옮길 수 없습니다: ' + e.message, 'error'); return; }
+      const mode = this.detachMode();
+      // 웹: 팝업 차단을 피하려면 창부터 바로 열어야 함(사용자 동작 직후)
+      let popup = null, token = null;
+      if (mode === 'web') {
+        token = OL.uid('dt');
+        const w = Math.min(window.outerWidth, screen.availWidth), hh = Math.min(window.outerHeight, screen.availHeight);
+        const left = Math.max(0, pt.x - 160), top = Math.max(0, pt.y - 16);
+        popup = window.open(location.pathname + '?detach=' + encodeURIComponent(token), '_blank', `popup=yes,width=${w},height=${hh},left=${left},top=${top}`);
+        if (!popup) { OL.toast('브라우저가 새 창(팝업)을 막았습니다. 주소창 오른쪽의 팝업 차단 표시에서 이 사이트를 허용한 뒤 다시 해 보세요.', { type: 'warn', ms: 9000 }); return; }
+      }
+      const busy = this.busy('새 창으로 옮기는 중…');
+      try {
+        const single = this.tabs.length === 1;
+        const r = mode === 'desk' ? await desk.detachTab(payload, pt, { single }) : await this.handoverWeb(token, payload, popup);
+        if (r && r.ok) {
+          this.removeTab(t);
+          if (single && mode === 'desk' && !this.tabs.length) { desk.confirmClose(); return; } // 빈 창은 닫음
+          if (r.merged) OL.toast(`'${t.title}'을(를) 다른 창으로 옮겼습니다.`, 'ok');
+        } else if (!r || r.reason !== 'noop') OL.toast('새 창에서 열지 못해 탭을 그대로 두었습니다.', 'warn');
+      } catch (e) { console.error(e); OL.toast('새 창으로 옮기지 못했습니다: ' + e.message, 'error'); }
+      finally { busy(); }
+    },
+    /** 웹: 새 창이 탭을 다 열었다고 알려 오면 성공 (그 전에는 원래 탭을 닫지 않음) */
+    async handoverWeb(token, payload, popup) {
+      const key = 'detach:' + token;
+      if (!(await OL.db.set('kv', key, payload))) { try { popup.close(); } catch (e) {} return { ok: false }; }
+      return new Promise((resolve) => {
+        let bc = null, timer = null, poll = null;
+        const done = (ok) => { clearTimeout(timer); clearInterval(poll); try { bc && bc.close(); } catch (e) {} if (!ok) OL.db.del('kv', key); resolve({ ok }); };
+        try { bc = new BroadcastChannel('officelite'); bc.onmessage = (m) => { const d = m.data || {}; if (d.type === 'detach-ack' && d.token === token) done(!!d.ok); }; } catch (e) { /* 지원 안 함 */ }
+        poll = setInterval(() => { try { if (popup.closed) done(false); } catch (e) {} }, 500);
+        timer = setTimeout(() => done(false), 20000);
+      });
+    },
+    async receiveDetached(token) {
+      try { history.replaceState(null, '', location.pathname); } catch (e) { /* 무시 */ }
+      const key = 'detach:' + token;
+      let payload = null;
+      for (let i = 0; i < 80 && !payload; i++) { payload = await OL.db.get('kv', key); if (!payload) await new Promise((r) => setTimeout(r, 100)); }
+      let ok = false;
+      if (payload) { await OL.db.del('kv', key); ok = await this.restoreTab(payload); }
+      try { const bc = new BroadcastChannel('officelite'); bc.postMessage({ type: 'detach-ack', token, ok }); bc.close(); } catch (e) { /* 무시 */ }
+      if (!ok) OL.toast('옮겨 온 탭을 열지 못했습니다. 원래 창에 그대로 남아 있습니다.', 'warn');
+    },
+    async receiveTabs(list) {
+      for (const it of list || []) {
+        const ok = await this.restoreTab(it.tab);
+        if (desk && desk.ackTabs) desk.ackTabs(it.token, ok);
+        if (!ok) OL.toast(`'${(it.tab && it.tab.title) || '탭'}'을(를) 이 창에서 열지 못했습니다. 원래 창에 그대로 남아 있습니다.`, 'warn');
+      }
+    },
+    /** 다른 창에서 옮겨 온 탭을 그대로 되살림 (저장 위치·저장 안 된 변경 포함) */
+    async restoreTab(p) {
+      if (!p || !TYPE_INFO[p.type] || !p.state) return false;
+      let tab = null;
+      try {
+        tab = this.createTab(p.type, p.title, p.ref || null, p.fileName || null);
+        this.activate(tab.id);
+        await tab.editor.load(null, '');
+        await tab.editor.deserialize(p.state);
+        tab.dirty = !!p.dirty;
+        this.renderTabs();
+        this.activate(tab.id);
+        if (tab.dirty) this.backupAll();
+        return true;
+      } catch (e) {
+        console.error(e);
+        if (tab) this.removeTab(tab);
+        return false;
+      }
     },
     showHome() {
       this.activeId = 'home';
@@ -425,13 +589,43 @@
         if (t._lastBackup && Date.now() - t._lastBackup < 5000) continue;
         try {
           const state = t.editor.serialize();
-          await OL.db.set('recovery', t.id, { id: t.id, type: t.type, title: t.title, fileName: t.fileName, ref: t.ref, time: Date.now(), state });
+          await OL.db.set('recovery', t.id, { id: t.id, sid: this.sid, type: t.type, title: t.title, fileName: t.fileName, ref: t.ref, time: Date.now(), state });
           t._lastBackup = Date.now();
         } catch (e) { console.warn('backup failed', e); }
       }
     },
+    /** 이 창이 살아 있다는 표시: 다른 창이 이 창의 백업을 '복구할 문서'로 잘못 보이지 않게 */
+    startHeartbeat() {
+      // 웹 잠금: 창이 닫히거나 새로 고쳐지거나 비정상 종료되면 브라우저가 바로 풀어 줌
+      if (navigator.locks && navigator.locks.request) {
+        try { navigator.locks.request('ol-win:' + this.sid, () => new Promise(() => {})).catch(() => {}); this._useLocks = true; return; } catch (e) { /* 아래 방식으로 */ }
+      }
+      const key = 'alive:' + this.sid;
+      const beat = () => OL.db.set('kv', key, Date.now());
+      beat();
+      setInterval(beat, 10000);
+      window.addEventListener('pagehide', () => { OL.db.del('kv', key); });
+    },
+    async liveWindows() {
+      if (desk && desk.liveWindows) { try { return new Set(await desk.liveWindows()); } catch (e) { /* 아래 방식으로 */ } }
+      if (this._useLocks) {
+        try { const q = await navigator.locks.query(); return new Set((q.held || []).map((l) => l.name).filter((n) => n && n.startsWith('ol-win:')).map((n) => n.slice(7))); } catch (e) { /* 아래 방식으로 */ }
+      }
+      const now = Date.now(), live = new Set();
+      for (const r of await OL.db.all('kv')) {
+        if (typeof r.key !== 'string' || !r.key.startsWith('alive:')) continue;
+        if (now - r.value < 30000) live.add(r.key.slice(6));
+        else if (now - r.value > 86400000) OL.db.del('kv', r.key);
+      }
+      return live;
+    },
     async checkRecovery() {
-      const items = (await OL.db.all('recovery')).map((x) => x.value).filter((x) => x && x.state);
+      const live = await this.liveWindows();
+      // 지금 열려 있는 다른 창의 문서는 복구 대상이 아님
+      const all = (await OL.db.all('recovery')).map((x) => x.value).filter((x) => x && x.state && x.sid !== this.sid);
+      const items = all.filter((x) => !x.sid || !live.has(x.sid));
+      // 방금 비정상 종료된 창은 잠시 '살아 있음'으로 보일 수 있으므로 조금 뒤 다시 확인 (웹)
+      if (!desk && !this._useLocks && all.length > items.length && !this._recheck) this._recheck = setTimeout(() => { this._recheck = null; this.checkRecovery(); }, 35000);
       const box = this.recoverBox;
       if (!items.length) { box.hidden = true; return; }
       box.hidden = false;
@@ -553,7 +747,9 @@
     setupLaunch() {
       if (desk) {
         desk.onOpenFiles && desk.onOpenFiles((list) => this.openFiles((list || []).map((f) => ({ name: f.name, data: toAB(f.data), ref: { kind: 'path', path: f.path } }))));
-        desk.getInitialFiles && desk.getInitialFiles().then((list) => { if (list && list.length) this.openFiles(list.map((f) => ({ name: f.name, data: toAB(f.data), ref: { kind: 'path', path: f.path } }))); });
+        desk.getInitialFiles && desk.getInitialFiles().then((list) => { if (list && list.length) this.openFiles(list.map((f) => ({ name: f.name, data: toAB(f.data), ref: { kind: 'path', path: f.path } }))); })
+          .then(() => desk.getInitialTabs && desk.getInitialTabs()).then((list) => { if (list && list.length) this.receiveTabs(list); });
+        desk.onReceiveTabs && desk.onReceiveTabs((list) => this.receiveTabs(list));
         desk.onRequestClose && desk.onRequestClose(async () => {
           for (const t of this.tabs.slice()) { if (t.dirty) { const ok = await this.closeTab(t.id); if (!ok) return; } }
           desk.confirmClose();
@@ -568,6 +764,8 @@
         });
       }
       const p = new URLSearchParams(location.search);
+      const dt = p.get('detach');
+      if (dt && !desk) this.receiveDetached(dt);
       const nw = p.get('new');
       if (nw && TYPE_INFO[nw] && nw !== 'compare') setTimeout(() => this.newDoc(nw), 50);
     },
