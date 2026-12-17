@@ -574,7 +574,7 @@ ${forPrint ? '.doc ' : ''}a{color:#0563c1;text-decoration:underline}
     paginate() {
       if (!this.el.isConnected || !this.el.offsetParent) return false;
       const p = this.page, { mt, mb, mtRest } = this.eff || this.effMargins();
-      const breaks = this.pageBreaks(p.h - mt - mb, p.h - mtRest - mb, this.body.offsetHeight);
+      const breaks = this.pageBreaks(p.h - mt - mb, p.h - mtRest - mb);
       this.pageCount = breaks.length + 1;
       this.guides.innerHTML = breaks.map((b, k) => `<div class="wv-guide" style="top:${(mt + b.line).toFixed(1)}px"><span>${k + 2}쪽</span></div>`).join('');
       OL.emit('status');
@@ -583,8 +583,12 @@ ${forPrint ? '.doc ' : ''}a{color:#0563c1;text-decoration:underline}
      * 쪽 나눔 위치 계산 (Word처럼): 줄은 둘로 나뉘지 않으므로 쪽 경계에 걸친 줄은 다음 쪽으로 넘기고,
      * 직접 넣은 페이지 나누기도 반영. 반환값 y = 다음 쪽이 시작하는 본문 기준 위치, line = 구분선을 그릴 위치(줄 사이)
      */
-    pageBreaks(H1, H, total) {
-      const z = this.zoom || 1, top0 = this.body.getBoundingClientRect().top;
+    pageBreaks(H1, H) {
+      // 기준점은 쪽의 본문 영역 맨 위(위 여백 끝). 본문 상자 위치를 쓰면 첫 문단 위 여백(예: 제목의
+      // margin-top)이 본문 상자 밖으로 밀려 나간 만큼 구분선이 위로 어긋나 글자를 가로지름
+      const z = this.zoom || 1, mt = (this.eff || this.effMargins()).mt;
+      const top0 = this.guides.getBoundingClientRect().top + mt * z;
+      const total = (this.body.getBoundingClientRect().bottom - top0) / z;
       const bands = [];
       const add = (r) => { if (r.height > 0.5 && r.width > 0) bands.push([(r.top - top0) / z, (r.bottom - top0) / z]); };
       const rg = document.createRange();
