@@ -1,7 +1,7 @@
 {
   "name": "office-lite",
   "productName": "오피스 라이트",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "문서(.docx)·스프레드시트(.xlsx)·프레젠테이션(.pptx)을 열고 편집하고 저장하는 가벼운 사무용 앱",
   "author": "jkwoo",
   "license": "UNLICENSED",
