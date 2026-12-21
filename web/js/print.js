@@ -38,7 +38,11 @@
 .hdr,.ftr{position:absolute;font:9pt 'Malgun Gothic',sans-serif;color:#444;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .strip{display:flex;gap:24px;padding:18px;align-items:flex-start;width:max-content}
 .flowwrap{position:relative}
+.sizer{overflow:hidden}
 `;
+  // 인쇄용 CSS의 body 규칙(문서 기본 글꼴·크기·줄 간격)은 그림자 DOM 안에서는 맞는 요소가 없어
+  // 적용되지 않음 → 미리보기에서는 본문 상자에 걸어 줌(안 그러면 앱 글꼴로 조판돼 쪽수가 달라짐)
+  const scopeBody = (css, sel) => String(css || '').replace(/(^|[}\s;])body(\s*\{)/g, `$1${sel}$2`);
 
   function docFor(job, o) {
     const ed = job.editor;
@@ -87,7 +91,7 @@
   function renderPages(doc, root) {
     const W = doc.paper.w * MM, H = doc.paper.h * MM;
     const mx = (doc.margin.x || 0) * MM, my = (doc.margin.y || 0) * MM;
-    let html = `<style>${PREVIEW_CSS}${doc.css}</style><div class="pages">`;
+    let html = `<style>${PREVIEW_CSS}${scopeBody(doc.css, '.page')}</style><div class="pages">`;
     doc.pages.forEach((p, i) => {
       html += `<div class="page" style="width:${W}px;height:${H}px"><div class="inner" style="left:${mx}px;top:${my}px;width:${W - 2 * mx}px;height:${H - 2 * my}px">${p.html}</div>${doc.footer ? `<div class="pnum" style="bottom:${Math.max(4, my / 2 - 6)}px;text-align:center">${i + 1}${doc.kind === 'pages' && doc.css.includes('counter(pages)') ? ' / ' + doc.pages.length : ''}</div>` : ''}</div>`;
     });
@@ -99,11 +103,19 @@
     const p = j.page;
     const cw = p.w - p.ml - p.mr, ch = p.h - p.mt - p.mb;
     const G = p.ml + p.mr + 24;
-    root.innerHTML = `<style>${PREVIEW_CSS}${j.css}.cols{column-width:${cw}px;column-gap:${G}px;column-fill:auto;height:${ch}px;width:${cw}px;position:relative;z-index:1}</style><div class="strip"><div class="flowwrap" style="margin:${p.mt}px ${p.mr}px ${p.mb}px ${p.ml}px"><div class="bgs"></div><div class="cols doc">${j.firstHeader ? `<div class="ol-fphdr" style="margin-top:${-Math.max(0, p.mt - (p.hd || 0))}px;min-height:${Math.max(0, p.mt - (p.hd || 0))}px">${j.firstHeader}</div>` : ''}${j.body.replace(/<div class="ol-pagebreak"[^>]*><\/div>/g, '<div style="break-after:column"></div>')}</div></div></div>`;
+    root.innerHTML = `<style>${PREVIEW_CSS}${scopeBody(j.css, '.cols')}.cols{column-width:${cw}px;column-gap:${G}px;column-fill:auto;height:${ch}px;width:${cw}px;position:relative;z-index:1}</style><div class="sizer"><div class="strip"><div class="flowwrap" style="margin:${p.mt}px ${p.mr}px ${p.mb}px ${p.ml}px"><div class="bgs"></div><div class="cols doc">${j.firstHeader ? `<div class="ol-fphdr" style="margin-top:${-Math.max(0, p.mt - (p.hd || 0))}px;min-height:${Math.max(0, p.mt - (p.hd || 0))}px">${j.firstHeader}</div>` : ''}${j.body.replace(/<div class="ol-pagebreak"[^>]*><\/div>/g, '<div style="break-after:column"></div>')}</div></div></div></div>`;
     const cols = root.querySelector('.cols');
     await Promise.all(Array.from(cols.querySelectorAll('img')).map((i) => (i.complete ? null : new Promise((r) => { i.onload = i.onerror = r; }))));
+    try { if (document.fonts) await document.fonts.ready; } catch (e) {}
     await OL.nextFrame();
-    const n = Math.max(1, Math.round((cols.scrollWidth + G) / (cw + G)));
+    // 쪽 수는 내용이 실제로 끝나는 단으로 셈(scrollWidth만 쓰면 반올림·넘침에 따라 마지막 쪽 배경이 빠질 수 있음)
+    const c0 = cols.getBoundingClientRect();
+    let last = 0;
+    for (let el = cols.lastElementChild; el; el = el.previousElementSibling) {
+      for (const r of el.getClientRects()) if (r.width > 0 || r.height > 0) last = Math.max(last, Math.floor((r.left - c0.left + 1) / (cw + G)));
+      if (last) break;
+    }
+    const n = Math.max(1, Math.round((cols.scrollWidth + G) / (cw + G)), last + 1);
     const bgs = root.querySelector('.bgs');
     const pn = j.pageNum;
     let bg = '';
@@ -195,7 +207,14 @@
       let z = 1;
       if (v === '맞춤') { const pw = doc.paper.w * MM, ph = doc.paper.h * MM; z = doc.kind === 'flow' ? Math.min(1, (host.clientHeight - 40) / ph) : Math.min(1, (host.clientWidth - 40) / pw); }
       else z = parseInt(v, 10) / 100;
-      inner.style.zoom = z;
+      if (doc.kind === 'flow') {
+        // 흐름 문서는 확대·축소로 다시 조판되면(글자 폭·줄 높이 반올림) 단이 늘어 셈한 쪽 수와 어긋남
+        // → 조판은 100% 그대로 두고 그림만 줄여 보여 줌
+        const sizer = root.querySelector('.sizer');
+        inner.style.transformOrigin = '0 0';
+        inner.style.transform = z === 1 ? '' : `scale(${z})`;
+        if (sizer) { sizer.style.width = inner.offsetWidth * z + 'px'; sizer.style.height = inner.offsetHeight * z + 'px'; }
+      } else inner.style.zoom = z;
     };
     zoomSel.addEventListener('change', applyZoom);
     const build = async () => {

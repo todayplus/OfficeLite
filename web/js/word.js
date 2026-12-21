@@ -592,17 +592,27 @@ ${forPrint ? '.doc ' : ''}a{color:#0563c1;text-decoration:underline}
       const bands = [];
       const add = (r) => { if (r.height > 0.5 && r.width > 0) bands.push([(r.top - top0) / z, (r.bottom - top0) / z]); };
       const rg = document.createRange();
+      // 글자 상자는 줄 상자보다 반행간만큼 작음 → 줄 상자로 넓혀 잼(인쇄는 줄 상자 단위로 쪽을 나눔)
+      const lhs = new Map();
+      const lead = (n, q) => { const el = n.parentElement; let lh = lhs.get(el); if (lh === undefined) { lh = el ? parseFloat(getComputedStyle(el).lineHeight) : NaN; lhs.set(el, lh); } return isFinite(lh) ? Math.max(0, (lh * z - q.height) / 2) : 0; };
       const tw = document.createTreeWalker(this.body, NodeFilter.SHOW_TEXT);
       for (let n = tw.nextNode(); n; n = tw.nextNode()) {
         if (!n.nodeValue.trim()) continue;
         rg.selectNodeContents(n);
-        for (const r of rg.getClientRects()) add(r);
+        for (const r of rg.getClientRects()) { const d = lead(n, r); add({ top: r.top - d, bottom: r.bottom + d, height: r.height + 2 * d, width: r.width }); }
       }
       this.body.querySelectorAll('img,hr,p,h1,h2,h3,h4,h5,h6,li').forEach((el) => { if (el.tagName === 'IMG' || el.tagName === 'HR' || (!el.textContent.trim() && !el.querySelector('img,table'))) add(el.getBoundingClientRect()); });
       bands.sort((a, b) => a[0] - b[0]);
       const m = []; // 겹치는 줄(같은 줄의 여러 글자 조각, 표의 나란한 칸)을 하나로
       for (const b of bands) { const l = m[m.length - 1]; if (l && b[0] < l[1] - 1) l[1] = Math.max(l[1], b[1]); else m.push([b[0], b[1]]); }
-      const forced = Array.from(this.body.querySelectorAll('.ol-pagebreak')).map((el) => { const r = el.getBoundingClientRect(); return [(r.top - top0) / z, (r.bottom - top0) / z]; });
+      // 강제 쪽 나누기: 다음 쪽은 나누기 표시(위아래 여백 포함) 뒤 다음 문단의 여백 위치부터(인쇄에는 표시가 없음)
+      const forced = Array.from(this.body.querySelectorAll('.ol-pagebreak')).map((el) => {
+        const r = el.getBoundingClientRect();
+        let end = (r.bottom - top0) / z;
+        const nx = el.nextElementSibling;
+        if (nx && !nx.classList.contains('ol-pagebreak')) end = Math.max(end, (nx.getBoundingClientRect().top - top0) / z - (parseFloat(getComputedStyle(nx).marginTop) || 0));
+        return [(r.top - top0) / z, end];
+      });
       // 문단(표 밖)마다 줄 위치: 첫 줄·끝 줄만 홀로 남지 않게(Word 기본값), 제목은 다음 문단과 함께
       const blocks = [];
       Array.from(this.body.querySelectorAll('p,h1,h2,h3,h4,h5,h6,li')).forEach((el) => {
@@ -610,7 +620,7 @@ ${forPrint ? '.doc ' : ''}a{color:#0563c1;text-decoration:underline}
         const r = el.getBoundingClientRect();
         const lines = [];
         const w2 = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-        for (let n = w2.nextNode(); n; n = w2.nextNode()) { if (!n.nodeValue.trim()) continue; rg.selectNodeContents(n); for (const q of rg.getClientRects()) { const t = (q.top - top0) / z; if (q.height > 0.5 && !lines.some((x) => Math.abs(x - t) < 2)) lines.push(t); } }
+        for (let n = w2.nextNode(); n; n = w2.nextNode()) { if (!n.nodeValue.trim()) continue; rg.selectNodeContents(n); for (const q of rg.getClientRects()) { const t = (q.top - lead(n, q) - top0) / z; if (q.height > 0.5 && !lines.some((x) => Math.abs(x - t) < 2)) lines.push(t); } }
         lines.sort((a, b) => a - b);
         blocks.push({ top: (r.top - top0) / z, bottom: (r.bottom - top0) / z, lines, head: /^H[1-6]$/.test(el.tagName) });
       });
@@ -638,10 +648,15 @@ ${forPrint ? '.doc ' : ''}a{color:#0563c1;text-decoration:underline}
         while (f < forced.length && forced[f][1] <= start + 0.5) f++;
         if (f < forced.length && forced[f][0] < limit) { const y = forced[f][1]; out.push({ y, line: y }); start = y; cap = H; f++; continue; }
         if (limit >= total - 0.5) break;
-        while (i < m.length && m[i][1] <= limit + 0.5) i++;
+        while (i < m.length && m[i][1] <= limit + 0.05) i++; // 인쇄(Chrome)처럼 줄이 쪽 아래를 조금이라도 넘으면 다음 쪽으로
         let y = limit;
         if (i < m.length && m[i][0] < limit && m[i][0] > start + 1) y = m[i][0]; // 걸친 줄은 통째로 다음 쪽으로
+        else if (i < m.length && m[i][0] >= limit) y = m[i][0]; // 문단 사이 여백에서 나뉘면 다음 쪽은 다음 줄부터(여백은 버림, 인쇄와 같게)
         y = adjust(y, start);
+        // 경계 뒤에 남은 것이 여백뿐이면(다음 내용이 없거나 강제 쪽 나누기 뒤에서 시작) 빈 쪽을 만들지 않음
+        let k = i; while (k < m.length && m[k][1] <= y + 0.5) k++;
+        if (k >= m.length && !(f < forced.length)) break;
+        if (f < forced.length && (k >= m.length || forced[f][0] <= m[k][0] + 0.5)) { const fy = forced[f][1]; out.push({ y: fy, line: fy }); start = fy; cap = H; f++; continue; }
         let j = i; while (j > 0 && m[j - 1][0] >= y - 0.5) j--;
         const prev = j > 0 ? Math.min(m[j - 1][1], y) : y;
         out.push({ y, line: y > prev ? (prev + y) / 2 : y });
