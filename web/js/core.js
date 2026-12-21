@@ -364,6 +364,7 @@
     slide: '<rect x="3" y="5" width="18" height="12" rx="1.5"/><path d="M7 9h10M7 12.5h6"/>',
     newslide: '<rect x="3" y="5" width="14" height="10" rx="1.2"/><path d="M19.5 14v7M16 17.5h7"/>',
     layout: '<rect x="3" y="4" width="18" height="16" rx="1.5"/><path d="M3 9h18M12 9v11"/>',
+    thumbs: '<rect x="3" y="4" width="18" height="16" rx="1.5"/><path d="M9.5 4v16"/><rect x="5" y="6.5" width="2.6" height="3.4" rx=".4"/><rect x="5" y="12.5" width="2.6" height="3.4" rx=".4"/>',
     outline: '<path d="M4 5h16M8 10h12M8 15h12M4 20h16"/><circle cx="5" cy="10" r=".8" fill="currentColor"/><circle cx="5" cy="15" r=".8" fill="currentColor"/>',
     autofit: '<rect x="3" y="5" width="18" height="14" rx="1.5"/><path d="M7 12h10M9 9.5L6.5 12 9 14.5M15 9.5l2.5 2.5-2.5 2.5"/>',
     sheet: '<rect x="3" y="3.5" width="18" height="17" rx="2"/><path d="M3 9h18M9 3.5v17"/>',

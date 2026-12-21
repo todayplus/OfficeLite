@@ -263,6 +263,22 @@ table.kv.keys th{width:18%}
 
 /* ---------- WORD ---------- */
 .word-view{background:var(--doc-bg)}
+.wv-thumbs{width:172px;flex:none;background:var(--panel);border-right:1px solid var(--border);display:flex;flex-direction:column;min-height:0}
+.wv-th-title{display:flex;align-items:center;gap:6px;font-weight:700;padding:8px 6px 4px 12px}
+.wv-th-count{flex:1;font-weight:400;font-size:.82rem;color:var(--muted)}
+.wv-th-list{flex:1;min-height:0;overflow:auto;padding:6px 0 18px;display:flex;flex-direction:column;align-items:center;gap:6px;scrollbar-width:thin}
+.wv-th{flex:none;border:0;background:none;padding:5px 6px 3px;border-radius:7px;display:flex;flex-direction:column;align-items:center;gap:4px;cursor:pointer;color:inherit}
+.wv-th:hover{background:var(--hover)}
+.wv-th-page{position:relative;overflow:hidden;background:var(--page);box-shadow:0 0 0 1px var(--border),0 1px 3px rgba(0,0,0,.12);pointer-events:none}
+.wv-th.cur .wv-th-page{box-shadow:0 0 0 2px var(--acc),0 1px 3px rgba(0,0,0,.12)}
+.wv-th-num{font-size:.74rem;color:var(--muted);line-height:1.2}
+.wv-th.cur .wv-th-num{color:var(--acc);font-weight:700}
+.wv-th-sheet{position:absolute;left:0;top:0;transform-origin:0 0;color:var(--page-text)}
+.wv-th-clip{position:absolute;overflow:hidden}
+.wv-th-doc{position:absolute;left:0;right:0;top:0;display:flow-root}
+.wv-th-doc td,.wv-th-doc th{outline:none}
+.wv-th-hf{position:absolute;overflow:hidden;max-height:40%}
+.wv-th-pn{position:absolute;font-size:10pt;color:var(--page-text)}
 .wv-outline{width:240px;flex:none;background:var(--panel);border-right:1px solid var(--border);overflow:auto;padding:8px}
 .wv-ol-title{display:flex;align-items:center;justify-content:space-between;font-weight:700;padding:4px 4px 8px}
 .wv-ol-item{display:block;width:100%;text-align:left;border:0;background:none;padding:5px 8px;border-radius:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
