@@ -6,6 +6,7 @@
   const LH_FACTOR = 1.25; // CSS line-height ≈ Word line multiple × 1.25 (Word "single" ≈ 1.25em)
   const PT = 96 / 72;
   const MM = 96 / 25.4;
+  const THUMB_W = 128; // 쪽 미리보기 창의 쪽 너비(px)
   const px2pt = (px) => Math.round((px / PT) * 2) / 2;
   /** 너비 값을 CSS로: 비율(%)은 그대로, 나머지는 px로 */
   const cssLen = (s, fb) => { if (/%\s*$/.test(s || '')) return String(s).trim(); const v = pxv(s) || fb || 0; return v ? Math.round(v) + 'px' : ''; };
@@ -482,6 +483,7 @@ ${forPrint ? '.doc ' : ''}a{color:#0563c1;text-decoration:underline}
     /* ----- DOM ----- */
     build() {
       this.el = h('div', { class: 'doc-view word-view' });
+      this.thumbPane = h('aside', { class: 'wv-thumbs', hidden: true, 'aria-label': '쪽 미리보기' });
       this.outlinePane = h('aside', { class: 'wv-outline', hidden: true });
       this.scroll = h('div', { class: 'wv-scroll' });
       this.pagesEl = h('div', { class: 'wv-pages' });
@@ -496,9 +498,10 @@ ${forPrint ? '.doc ' : ''}a{color:#0563c1;text-decoration:underline}
       this.pageEl.append(this.headerEl, this.hfNote, this.body, this.footerEl, this.pnEl, this.guides, this.imgBox);
       this.pagesEl.appendChild(this.pageEl);
       this.scroll.appendChild(this.pagesEl);
-      this.el.append(this.outlinePane, this.scroll);
+      this.el.append(this.thumbPane, this.outlinePane, this.scroll);
       this.body.innerHTML = '<p><br></p>';
       this.active = this.body;
+      this.initThumbs();
       this.applyPage();
       this.bind();
     }
@@ -576,6 +579,9 @@ ${forPrint ? '.doc ' : ''}a{color:#0563c1;text-decoration:underline}
       const p = this.page, { mt, mb, mtRest } = this.eff || this.effMargins();
       const breaks = this.pageBreaks(p.h - mt - mb, p.h - mtRest - mb);
       this.pageCount = breaks.length + 1;
+      this.breaks = breaks;
+      this._pgVer = (this._pgVer || 0) + 1;
+      if (!this.thumbPane.hidden) { if (this.thSlots.length) this.thumbsSoon(); else this.renderThumbs(); }
       this.guides.innerHTML = breaks.map((b, k) => `<div class="wv-guide" style="top:${(mt + b.line).toFixed(1)}px"><span>${k + 2}쪽</span></div>`).join('');
       OL.emit('status');
     }
@@ -592,17 +598,27 @@ ${forPrint ? '.doc ' : ''}a{color:#0563c1;text-decoration:underline}
       const bands = [];
       const add = (r) => { if (r.height > 0.5 && r.width > 0) bands.push([(r.top - top0) / z, (r.bottom - top0) / z]); };
       const rg = document.createRange();
+      // 글자 상자는 줄 상자보다 반행간만큼 작음 → 줄 상자로 넓혀 잼(인쇄는 줄 상자 단위로 쪽을 나눔)
+      const lhs = new Map();
+      const lead = (n, q) => { const el = n.parentElement; let lh = lhs.get(el); if (lh === undefined) { lh = el ? parseFloat(getComputedStyle(el).lineHeight) : NaN; lhs.set(el, lh); } return isFinite(lh) ? Math.max(0, (lh * z - q.height) / 2) : 0; };
       const tw = document.createTreeWalker(this.body, NodeFilter.SHOW_TEXT);
       for (let n = tw.nextNode(); n; n = tw.nextNode()) {
         if (!n.nodeValue.trim()) continue;
         rg.selectNodeContents(n);
-        for (const r of rg.getClientRects()) add(r);
+        for (const r of rg.getClientRects()) { const d = lead(n, r); add({ top: r.top - d, bottom: r.bottom + d, height: r.height + 2 * d, width: r.width }); }
       }
       this.body.querySelectorAll('img,hr,p,h1,h2,h3,h4,h5,h6,li').forEach((el) => { if (el.tagName === 'IMG' || el.tagName === 'HR' || (!el.textContent.trim() && !el.querySelector('img,table'))) add(el.getBoundingClientRect()); });
       bands.sort((a, b) => a[0] - b[0]);
       const m = []; // 겹치는 줄(같은 줄의 여러 글자 조각, 표의 나란한 칸)을 하나로
       for (const b of bands) { const l = m[m.length - 1]; if (l && b[0] < l[1] - 1) l[1] = Math.max(l[1], b[1]); else m.push([b[0], b[1]]); }
-      const forced = Array.from(this.body.querySelectorAll('.ol-pagebreak')).map((el) => { const r = el.getBoundingClientRect(); return [(r.top - top0) / z, (r.bottom - top0) / z]; });
+      // 강제 쪽 나누기: 다음 쪽은 나누기 표시(위아래 여백 포함) 뒤 다음 문단의 여백 위치부터(인쇄에는 표시가 없음)
+      const forced = Array.from(this.body.querySelectorAll('.ol-pagebreak')).map((el) => {
+        const r = el.getBoundingClientRect();
+        let end = (r.bottom - top0) / z;
+        const nx = el.nextElementSibling;
+        if (nx && !nx.classList.contains('ol-pagebreak')) end = Math.max(end, (nx.getBoundingClientRect().top - top0) / z - (parseFloat(getComputedStyle(nx).marginTop) || 0));
+        return [(r.top - top0) / z, end];
+      });
       // 문단(표 밖)마다 줄 위치: 첫 줄·끝 줄만 홀로 남지 않게(Word 기본값), 제목은 다음 문단과 함께
       const blocks = [];
       Array.from(this.body.querySelectorAll('p,h1,h2,h3,h4,h5,h6,li')).forEach((el) => {
@@ -610,7 +626,7 @@ ${forPrint ? '.doc ' : ''}a{color:#0563c1;text-decoration:underline}
         const r = el.getBoundingClientRect();
         const lines = [];
         const w2 = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-        for (let n = w2.nextNode(); n; n = w2.nextNode()) { if (!n.nodeValue.trim()) continue; rg.selectNodeContents(n); for (const q of rg.getClientRects()) { const t = (q.top - top0) / z; if (q.height > 0.5 && !lines.some((x) => Math.abs(x - t) < 2)) lines.push(t); } }
+        for (let n = w2.nextNode(); n; n = w2.nextNode()) { if (!n.nodeValue.trim()) continue; rg.selectNodeContents(n); for (const q of rg.getClientRects()) { const t = (q.top - lead(n, q) - top0) / z; if (q.height > 0.5 && !lines.some((x) => Math.abs(x - t) < 2)) lines.push(t); } }
         lines.sort((a, b) => a - b);
         blocks.push({ top: (r.top - top0) / z, bottom: (r.bottom - top0) / z, lines, head: /^H[1-6]$/.test(el.tagName) });
       });
@@ -638,10 +654,15 @@ ${forPrint ? '.doc ' : ''}a{color:#0563c1;text-decoration:underline}
         while (f < forced.length && forced[f][1] <= start + 0.5) f++;
         if (f < forced.length && forced[f][0] < limit) { const y = forced[f][1]; out.push({ y, line: y }); start = y; cap = H; f++; continue; }
         if (limit >= total - 0.5) break;
-        while (i < m.length && m[i][1] <= limit + 0.5) i++;
+        while (i < m.length && m[i][1] <= limit + 0.05) i++; // 인쇄(Chrome)처럼 줄이 쪽 아래를 조금이라도 넘으면 다음 쪽으로
         let y = limit;
         if (i < m.length && m[i][0] < limit && m[i][0] > start + 1) y = m[i][0]; // 걸친 줄은 통째로 다음 쪽으로
+        else if (i < m.length && m[i][0] >= limit) y = m[i][0]; // 문단 사이 여백에서 나뉘면 다음 쪽은 다음 줄부터(여백은 버림, 인쇄와 같게)
         y = adjust(y, start);
+        // 경계 뒤에 남은 것이 여백뿐이면(다음 내용이 없거나 강제 쪽 나누기 뒤에서 시작) 빈 쪽을 만들지 않음
+        let k = i; while (k < m.length && m[k][1] <= y + 0.5) k++;
+        if (k >= m.length && !(f < forced.length)) break;
+        if (f < forced.length && (k >= m.length || forced[f][0] <= m[k][0] + 0.5)) { const fy = forced[f][1]; out.push({ y: fy, line: fy }); start = fy; cap = H; f++; continue; }
         let j = i; while (j > 0 && m[j - 1][0] >= y - 0.5) j--;
         const prev = j > 0 ? Math.min(m[j - 1][1], y) : y;
         out.push({ y, line: y > prev ? (prev + y) / 2 : y });
@@ -1238,6 +1259,126 @@ ${forPrint ? '.doc ' : ''}a{color:#0563c1;text-decoration:underline}
       this.tableOp(v);
     }
 
+    /* ----- page thumbnails (쪽 미리보기 창) ----- */
+    initThumbs() {
+      this.thCount = h('span', { class: 'wv-th-count' });
+      this.thList = h('div', { class: 'wv-th-list' });
+      this.thumbPane.append(h('div', { class: 'wv-th-title' }, h('span', { text: '쪽' }), this.thCount, h('button', { class: 'icon-btn', html: OL.icon('close'), title: '쪽 미리보기 닫기', onclick: () => this.toggleThumbs(false) })), this.thList);
+      this.thSlots = [];
+      this.thumbsSoon = OL.debounce(() => this.renderThumbs(), 300);
+      // 보이는(또는 곧 보일) 칸만 그림 → 쪽이 많아도 가벼움
+      this.thIO = new IntersectionObserver((ents) => {
+        for (const e of ents) { const sl = e.target; sl._vis = e.isIntersecting; if (sl._vis && sl._v !== this._pgVer) this.drawThumb(sl); }
+      }, { root: this.thList, rootMargin: '400px 0px' });
+      this.scroll.addEventListener('scroll', OL.raf(() => this.trackPage()), { passive: true });
+      this.thumbPane.hidden = !(OL.settings.get('wordThumbs', true) && window.innerWidth >= 900);
+    }
+    toggleThumbs(show) {
+      const v = show == null ? this.thumbPane.hidden : !!show;
+      this.thumbPane.hidden = !v;
+      OL.settings.set('wordThumbs', v);
+      if (v) { this._pgVer = (this._pgVer || 0) + 1; this.renderThumbs(); }
+      OL.emit('ribbon-state');
+    }
+    renderThumbs() {
+      if (this.thumbPane.hidden || !this.el.isConnected || !this.breaks) return;
+      const n = this.pageCount || 1, p = this.page, k0 = THUMB_W / p.w;
+      while (this.thSlots.length < n) {
+        const k = this.thSlots.length;
+        const box = h('div', { class: 'wv-th-page', inert: '' });
+        const sl = h('button', { class: 'wv-th', title: `${k + 1}쪽으로 이동`, onclick: () => this.goPage(k) }, box, h('span', { class: 'wv-th-num', text: String(k + 1) }));
+        sl._k = k; sl._box = box;
+        this.thList.appendChild(sl); this.thSlots.push(sl); this.thIO.observe(sl);
+      }
+      while (this.thSlots.length > n) { const sl = this.thSlots.pop(); this.thIO.unobserve(sl); sl.remove(); }
+      if (this._curPg >= n) this._curPg = -1;
+      this.thCount.textContent = n + '쪽';
+      for (const sl of this.thSlots) {
+        sl._box.style.width = Math.round(p.w * k0) + 'px'; sl._box.style.height = Math.round(p.h * k0) + 'px';
+        if (sl._vis) this.drawThumb(sl);
+      }
+      this.trackPage(true);
+    }
+    /** 편집 화면의 쪽 나눔 위치 그대로, 그 쪽에 걸친 문단만 복제해 작게 그림 */
+    drawThumb(sl) {
+      sl._v = this._pgVer;
+      const k = sl._k, p = this.page, z = this.zoom || 1, ef = this.eff || this.effMargins(), br = this.breaks || [];
+      const top0 = this.guides.getBoundingClientRect().top + ef.mt * z;
+      const total = (this.body.getBoundingClientRect().bottom - top0) / z;
+      const a = k && br[k - 1] ? br[k - 1].y : 0, b = k < br.length ? br[k].y : total;
+      const mt = k ? ef.mtRest : ef.mt;
+      const clipH = Math.max(0, Math.min(b - a, p.h - mt - ef.mb));
+      const doc = h('div', { class: 'ol-doc wv-th-doc' });
+      ['--doc-font', '--doc-size', '--doc-lh', '--doc-after'].forEach((v) => doc.style.setProperty(v, this.body.style.getPropertyValue(v)));
+      let first = null;
+      for (const el of this.body.children) {
+        if (el.classList.contains('ol-pagebreak')) continue;
+        const r = el.getBoundingClientRect();
+        const t = (r.top - top0) / z;
+        if ((r.bottom - top0) / z <= a + 0.5) continue;
+        if (t >= b - 0.5) break;
+        if (!first) first = { el, t };
+        doc.appendChild(el.cloneNode(true));
+      }
+      doc.querySelectorAll('[id]').forEach((x) => x.removeAttribute('id'));
+      if (first) doc.style.top = (first.t - (parseFloat(getComputedStyle(first.el).marginTop) || 0) - a) + 'px';
+      const sheet = h('div', { class: 'wv-th-sheet', style: { width: p.w + 'px', height: p.h + 'px', transform: `scale(${THUMB_W / p.w})` } });
+      sheet.appendChild(h('div', { class: 'wv-th-clip', style: { left: p.ml + 'px', top: mt + 'px', width: this.contentWidth() + 'px', height: clipH + 'px' } }, doc));
+      // 머리글·바닥글·쪽 번호(인쇄와 같은 규칙: '첫 페이지만'이면 둘째 쪽부터는 일반 머리글·바닥글)
+      const fo = !!this.hf.firstOnly;
+      const hf = (src, text, pos) => {
+        const d = h('div', { class: 'ol-doc wv-th-hf', style: { left: p.ml + 'px', width: this.contentWidth() + 'px', [pos]: (pos === 'top' ? p.hd : p.fd) + 'px' } });
+        ['--doc-font', '--doc-size', '--doc-lh', '--doc-after'].forEach((v) => d.style.setProperty(v, this.body.style.getPropertyValue(v)));
+        if (src) d.innerHTML = src.innerHTML; else d.textContent = text;
+        sheet.appendChild(d);
+      };
+      if (this.hf.header && (!fo || k === 0)) hf(this.headerEl, '', 'top');
+      else if (fo && k > 0 && this.otherText('header')) hf(null, this.otherText('header'), 'top');
+      if (this.hf.footer && (!fo || k === 0)) hf(this.footerEl, '', 'bottom');
+      else if (fo && k > 0 && this.otherText('footer')) hf(null, this.otherText('footer'), 'bottom');
+      const pn = this.hf.pageNum;
+      if (pn && (!fo || !pn.where || !pn.where.length || pn.where.includes(k ? 'default' : 'first'))) {
+        const n = this.pageCount || 1, t = pn.fmt === '-n-' ? `- ${k + 1} -` : pn.fmt === 'n/N' ? `${k + 1} / ${n}` : String(k + 1);
+        sheet.appendChild(h('div', { class: 'wv-th-pn', text: t, style: { left: p.ml + 'px', width: this.contentWidth() + 'px', textAlign: pn.align, [pn.pos === 'top' ? 'top' : 'bottom']: Math.max(8, (pn.pos === 'top' ? p.hd : p.fd) - 18) + 'px' } }));
+      }
+      sl._box.replaceChildren(sheet);
+    }
+    goPage(k) {
+      const z = this.zoom || 1, ef = this.eff || this.effMargins(), br = this.breaks || [];
+      if (k <= 0 || !br[k - 1]) this.scroll.scrollTop = 0;
+      else {
+        const top0 = this.guides.getBoundingClientRect().top + ef.mt * z;
+        this.scroll.scrollTop += top0 + br[k - 1].line * z - this.scroll.getBoundingClientRect().top - 14;
+      }
+      this.setCurPage(k);
+    }
+    /** 편집 화면에서 지금 보고 있는 쪽을 미리보기 창에 표시 */
+    trackPage(force) {
+      if (this.thumbPane.hidden || !this.thSlots.length || !this.el.offsetParent) return;
+      const sc = this.scroll, br = this.breaks || [];
+      let k;
+      if (sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 2 && sc.scrollTop > 0) k = br.length;
+      else {
+        const z = this.zoom || 1, ef = this.eff || this.effMargins();
+        const sr = sc.getBoundingClientRect(), top0 = this.guides.getBoundingClientRect().top + ef.mt * z;
+        const y = (sr.top + Math.min(sr.height * 0.3, 220) - top0) / z;
+        k = 0; while (k < br.length && br[k].line <= y) k++;
+      }
+      this.setCurPage(k, force);
+    }
+    setCurPage(k, force) {
+      if (this._curPg === k && !force) return;
+      const old = this.thSlots[this._curPg];
+      if (old) old.classList.remove('cur');
+      this._curPg = k;
+      const sl = this.thSlots[k];
+      if (!sl) return;
+      sl.classList.add('cur');
+      const lr = this.thList.getBoundingClientRect(), r = sl.getBoundingClientRect();
+      if (r.top < lr.top) this.thList.scrollTop += r.top - lr.top - 8;
+      else if (r.bottom > lr.bottom) this.thList.scrollTop += r.bottom - lr.bottom + 8;
+    }
+
     /* ----- outline (navigation pane) ----- */
     toggleOutline() { this.outlinePane.hidden = !this.outlinePane.hidden; if (!this.outlinePane.hidden) this.renderOutline(); OL.emit('ribbon-state'); }
     renderOutline() {
@@ -1646,6 +1787,7 @@ ${docCSS(this.def, true)}
       st.undo = { disabled: !this.undoStack.length && !(this.cur && this.snapshot().b !== this.cur.b) };
       st.redo = { disabled: !this.redoStack.length };
       st.outline = !this.outlinePane.hidden;
+      st.thumbs = !this.thumbPane.hidden;
       st.hdr = this.hf.header; st.ftr = this.hf.footer; st.firstPg = !!this.hf.firstOnly;
       st.tableops = { disabled: !this.cellAtSel() };
       return st;
@@ -1757,7 +1899,7 @@ ${docCSS(this.def, true)}
           },
           {
             id: 'view', label: '보기', groups: [
-              { label: '표시', items: [{ t: 'big', id: 'outline', icon: 'outline', label: '탐색 창', cmd: () => E.toggleOutline() }] },
+              { label: '표시', items: [{ t: 'big', id: 'thumbs', icon: 'thumbs', label: '쪽 미리보기', title: '왼쪽에 쪽 미리보기 창을 보이거나 숨깁니다', cmd: () => E.toggleThumbs() }, { t: 'big', id: 'outline', icon: 'outline', label: '탐색 창', cmd: () => E.toggleOutline() }] },
               { label: '확대/축소', items: [
                 { t: 'big', icon: 'zoomin', label: '100%', cmd: () => { E.setZoom(1); OL.emit('status'); } },
                 { t: 'big', icon: 'autofit', label: '페이지 너비', cmd: () => E.fitWidth() },
