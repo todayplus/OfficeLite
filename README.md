@@ -1,4 +1,4 @@
-# 오피스 라이트 (OfficeLite) v1.1.0
+# 오피스 라이트 (OfficeLite) v1.2.0
 
 문서(.docx·한글 .hwpx)·스프레드시트(.xlsx)·프레젠테이션(.pptx)을 **열고, 작성하고, 고치고, 저장하는** 가벼운 사무용 앱입니다.
 같은 코드로 **웹앱(PWA)** 과 **윈도우 앱(Electron)** 두 가지로 씁니다.
@@ -35,6 +35,13 @@ OfficeLite/
 └─ THIRD_PARTY_NOTICES.txt
 ```
 
+## 자동 업데이트 (설치판)
+
+- 릴리스를 만들면(태그 `v*`) 윈도우 빌드가 `OfficeLite-Setup-x.y.z.exe`, `latest.yml`, `.blockmap`을 릴리스에 올립니다. 설치판은 `electron-updater`로 이 `latest.yml`을 읽어 새 버전을 찾습니다.
+- 앱 시작 20초 뒤와 6시간마다 확인하고, 새 버전을 뒤에서 내려받아 앱을 닫을 때 조용히 설치합니다. [업데이트 설치] → [지금 다시 시작]을 누르면 창을 모두 닫고(저장 확인) 설치한 뒤 다시 엽니다.
+- 자동 업데이트가 없는 v1.1.0 이하에서는 v1.2.0 설치 파일을 한 번 직접 설치해야 합니다. 그다음부터 자동으로 바뀝니다.
+- 포터블판은 스스로 바뀌지 않아 새 버전 알림과 내려받기 주소만 줍니다.
+
 ## 실행
 
 ### 웹앱
@@ -57,7 +64,7 @@ npm start -- "C:\경로\보고서.docx"   # 파일을 열면서 실행
 ### 윈도우 설치 파일 만들기
 
 ```bash
-npm run dist     # dist/OfficeLite-Setup-1.1.0.exe, dist/OfficeLite-Portable-1.1.0.exe
+npm run dist     # dist/OfficeLite-Setup-1.2.0.exe, dist/OfficeLite-Portable-1.2.0.exe
 ```
 
 또는 GitHub에 `v1.0.0` 같은 태그를 올리면 **윈도우 앱 빌드** 워크플로가 설치 파일을 만들어 릴리스에 첨부합니다. Actions 탭에서 수동 실행하면 아티팩트로 내려받을 수 있습니다.
@@ -81,6 +88,7 @@ npm run dist     # dist/OfficeLite-Setup-1.1.0.exe, dist/OfficeLite-Portable-1.1
 
 ## 변경 내역
 
+- **v1.2.0** (2026-12-25): **자동 업데이트** — 설치판은 깃허브 릴리스에서 새 버전을 뒤에서 내려받아 앱을 닫을 때 설치(제목 줄 [업데이트 설치]로 바로 다시 시작 가능, 저장 확인 거침), 포터블판은 새 버전 알림·내려받기, 웹앱은 새 버전 배포 시 새로고침 안내 · 도움말 → 업데이트 확인, 설정 → 자동 업데이트 켜기/끄기 · 탐색기에서 .hwpx를 오피스 라이트로 열 때 무시되던 문제 수정
 - **v1.1.0** (2026-12-25): **한글 문서(.hwpx) 열기·저장** — 글자·문단 모양, 표(병합·테두리·음영), 그림, 머리말·꼬리말·쪽 번호, 쪽 나누기, 개요·문단 번호, 표·그림 캡션을 불러오고, 고친 문서를 .hwpx로 저장 (한글 문서 표준 OWPML 스키마 검사 통과). [다른 이름으로]에서 .docx ↔ .hwpx 바꿔 저장, 쪽보다 긴 표는 쪽을 넘어 나뉘게 저장
 - **v1.0.6** (2026-12-21): 문서 왼쪽에 **쪽 미리보기 창** 추가 (쪽마다 작은 그림, 누르면 그 쪽으로 이동, 지금 보는 쪽 강조, [보기] → [쪽 미리보기]로 켜고 끄기) · 인쇄 미리보기에서 마지막 쪽(예: 도면 마지막 장)의 용지 테두리가 빠져 그림만 회색 바탕에 떠 보이던 문제 수정 (미리보기 크기를 바꿔도 다시 조판되지 않게 함) · 미리보기가 문서 기본 글꼴·줄 간격 대신 앱 글꼴로 조판돼 쪽수가 실제보다 적게 나오던 문제 수정 · 편집 화면 쪽 계산을 인쇄와 같게 맞춤 (강제 쪽 나누기 앞 빈 쪽 제거, 줄 상자 기준 계산)
 - **v1.0.5** (2026-12-17): 문서 첫 줄이 위 여백이 있는 제목일 때 쪽 구분선이 그만큼 위로 어긋나 글자와 겹치던 문제 수정 (쪽 계산 기준을 본문 영역 맨 위로)
@@ -99,6 +107,6 @@ npm run dist     # dist/OfficeLite-Setup-1.1.0.exe, dist/OfficeLite-Portable-1.1
 
 앱 코드: © 2026 jkwoo. All rights reserved. (오픈소스 라이선스가 아닙니다)
 
-포함된 오픈소스 라이브러리: JSZip(MIT), docx-preview(Apache-2.0), docx(MIT), ExcelJS(MIT), formula.js(MIT), SSF(Apache-2.0), Chart.js(MIT), PptxGenJS(MIT), jsdiff(BSD-3-Clause), python-hwpx 빈 문서 골격(Apache-2.0), Electron(MIT). 전문은 `THIRD_PARTY_NOTICES.txt`에 있습니다.
+포함된 오픈소스 라이브러리: JSZip(MIT), docx-preview(Apache-2.0), docx(MIT), ExcelJS(MIT), formula.js(MIT), SSF(Apache-2.0), Chart.js(MIT), PptxGenJS(MIT), jsdiff(BSD-3-Clause), python-hwpx 빈 문서 골격(Apache-2.0), Electron(MIT), electron-updater(MIT). 전문은 `THIRD_PARTY_NOTICES.txt`에 있습니다.
 
 Microsoft, Word, Excel, PowerPoint, Microsoft 365는 Microsoft Corporation의 상표이며, 이 앱은 Microsoft와 관련이 없습니다.
