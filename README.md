@@ -1,6 +1,6 @@
-# 오피스 라이트 (OfficeLite) v1.0.6
+# 오피스 라이트 (OfficeLite) v1.1.0
 
-문서(.docx)·스프레드시트(.xlsx)·프레젠테이션(.pptx)을 **열고, 작성하고, 고치고, 저장하는** 가벼운 사무용 앱입니다.
+문서(.docx·한글 .hwpx)·스프레드시트(.xlsx)·프레젠테이션(.pptx)을 **열고, 작성하고, 고치고, 저장하는** 가벼운 사무용 앱입니다.
 같은 코드로 **웹앱(PWA)** 과 **윈도우 앱(Electron)** 두 가지로 씁니다.
 
 © 2026 jkwoo. All rights reserved.
@@ -10,7 +10,7 @@
 | 구분 | 기능 |
 |---|---|
 | 공통 | 탭으로 여러 파일 동시 작업(끌어서 순서 바꾸기·새 창으로 꺼내기) · 원본에 바로 저장 · 복구용 자동 백업 · 최근 파일 · 찾기/바꾸기 · 인쇄 미리보기·PDF 저장 · 다크 모드 · 화면 크기 조절 · 업무 서식 11종 |
-| 문서 | 글자·문단 서식, 제목 스타일, 목록, 표(병합·음영·테두리), 그림, 링크, 머리글/바닥글·쪽 번호, 용지·여백, 쪽 미리보기 창, 탐색 창, 글자 수, **문서 비교(변경 추적 .docx 저장)** |
+| 문서 | **.docx·.hwpx 열기·저장(서로 바꿔 저장)**, 글자·문단 서식, 제목 스타일, 목록, 표(병합·음영·테두리), 그림, 링크, 머리글/바닥글·쪽 번호, 용지·여백, 쪽 미리보기 창, 탐색 창, 글자 수, **문서 비교(변경 추적 .docx 저장)** |
 | 스프레드시트 | 수식(300여 개 함수: VLOOKUP·XLOOKUP·SUMIFS·COUNTIF 등), 자동 합계, 채우기 핸들, 셀 서식, 병합, 정렬, 필터, 틀 고정, 조건부 서식(데이터 막대·색조 포함), 드롭다운 목록, 중복 제거, 메모·링크, 차트 7종, 그림, CSV |
 | 프레젠테이션 | 슬라이드 레이아웃 7종, 테마 7종, 도형 24종, 텍스트 상자·그림·표, 맞춤 안내선·정렬·배분·회전, 발표자 노트, 슬라이드 쇼(발표자 노트·검은 화면), 유인물 인쇄 |
 | 앱 간 연계 | 시트 범위/차트 → 문서·슬라이드, 문서 제목 구조 → 슬라이드, 문서 표 → 시트, 슬라이드 개요 → 문서 |
@@ -22,13 +22,14 @@ OfficeLite/
 ├─ web/                  웹앱 (GitHub Pages에 그대로 올리는 폴더)
 │  ├─ index.html         앱 화면
 │  ├─ manual.html        사용 설명서 (manual/ 에 화면 캡처)
-│  ├─ js/                앱 코드 (core·fileio·ui·print·word·compare·formula·excel*·ppt*·bridge·templates·shell)
+│  ├─ js/                앱 코드 (core·fileio·ui·print·word·hwpx·compare·formula·excel*·ppt*·bridge·templates·shell)
 │  ├─ vendor/            오픈소스 라이브러리 (필요할 때만 불러옴)
 │  ├─ css/ icons/        스타일·아이콘
 │  ├─ manifest.webmanifest, sw.js   PWA 설치·오프라인
 │  └─ THIRD_PARTY_NOTICES.txt
 ├─ electron/             윈도우 앱 (main.js, preload.js)
 ├─ build/                앱 아이콘 (icon.ico, icon.png)
+├─ tools/make_hwpx_tpl.py  .hwpx 저장용 빈 문서 골격(web/js/hwpx-tpl.js) 만들기
 ├─ .github/workflows/    pages.yml (웹 배포), windows.yml (설치 파일 빌드)
 ├─ package.json          Electron·electron-builder 설정 (파일 연결 docx/xlsx/pptx/csv)
 └─ THIRD_PARTY_NOTICES.txt
@@ -56,7 +57,7 @@ npm start -- "C:\경로\보고서.docx"   # 파일을 열면서 실행
 ### 윈도우 설치 파일 만들기
 
 ```bash
-npm run dist     # dist/OfficeLite-Setup-1.0.6.exe, dist/OfficeLite-Portable-1.0.6.exe
+npm run dist     # dist/OfficeLite-Setup-1.1.0.exe, dist/OfficeLite-Portable-1.1.0.exe
 ```
 
 또는 GitHub에 `v1.0.0` 같은 태그를 올리면 **윈도우 앱 빌드** 워크플로가 설치 파일을 만들어 릴리스에 첨부합니다. Actions 탭에서 수동 실행하면 아티팩트로 내려받을 수 있습니다.
@@ -80,6 +81,7 @@ npm run dist     # dist/OfficeLite-Setup-1.0.6.exe, dist/OfficeLite-Portable-1.0
 
 ## 변경 내역
 
+- **v1.1.0** (2026-12-25): **한글 문서(.hwpx) 열기·저장** — 글자·문단 모양, 표(병합·테두리·음영), 그림, 머리말·꼬리말·쪽 번호, 쪽 나누기, 개요·문단 번호, 표·그림 캡션을 불러오고, 고친 문서를 .hwpx로 저장 (한글 문서 표준 OWPML 스키마 검사 통과). [다른 이름으로]에서 .docx ↔ .hwpx 바꿔 저장, 쪽보다 긴 표는 쪽을 넘어 나뉘게 저장
 - **v1.0.6** (2026-12-21): 문서 왼쪽에 **쪽 미리보기 창** 추가 (쪽마다 작은 그림, 누르면 그 쪽으로 이동, 지금 보는 쪽 강조, [보기] → [쪽 미리보기]로 켜고 끄기) · 인쇄 미리보기에서 마지막 쪽(예: 도면 마지막 장)의 용지 테두리가 빠져 그림만 회색 바탕에 떠 보이던 문제 수정 (미리보기 크기를 바꿔도 다시 조판되지 않게 함) · 미리보기가 문서 기본 글꼴·줄 간격 대신 앱 글꼴로 조판돼 쪽수가 실제보다 적게 나오던 문제 수정 · 편집 화면 쪽 계산을 인쇄와 같게 맞춤 (강제 쪽 나누기 앞 빈 쪽 제거, 줄 상자 기준 계산)
 - **v1.0.5** (2026-12-17): 문서 첫 줄이 위 여백이 있는 제목일 때 쪽 구분선이 그만큼 위로 어긋나 글자와 겹치던 문제 수정 (쪽 계산 기준을 본문 영역 맨 위로)
 - **v1.0.4** (2026-12-17): 탭 끌기 추가 — 탭 줄에서 순서 바꾸기, 창 밖(또는 탭 줄 아래)으로 끌어 놓으면 새 창에서 열기(저장 안 한 변경·저장 위치 유지), 윈도우 앱에서는 다른 창 위에 놓아 합치기. 창이 여러 개일 때 다른 창에 열린 문서를 '복구할 문서'로 잘못 보여 주지 않게 함
@@ -97,6 +99,6 @@ npm run dist     # dist/OfficeLite-Setup-1.0.6.exe, dist/OfficeLite-Portable-1.0
 
 앱 코드: © 2026 jkwoo. All rights reserved. (오픈소스 라이선스가 아닙니다)
 
-포함된 오픈소스 라이브러리: JSZip(MIT), docx-preview(Apache-2.0), docx(MIT), ExcelJS(MIT), formula.js(MIT), SSF(Apache-2.0), Chart.js(MIT), PptxGenJS(MIT), jsdiff(BSD-3-Clause), Electron(MIT). 전문은 `THIRD_PARTY_NOTICES.txt`에 있습니다.
+포함된 오픈소스 라이브러리: JSZip(MIT), docx-preview(Apache-2.0), docx(MIT), ExcelJS(MIT), formula.js(MIT), SSF(Apache-2.0), Chart.js(MIT), PptxGenJS(MIT), jsdiff(BSD-3-Clause), python-hwpx 빈 문서 골격(Apache-2.0), Electron(MIT). 전문은 `THIRD_PARTY_NOTICES.txt`에 있습니다.
 
 Microsoft, Word, Excel, PowerPoint, Microsoft 365는 Microsoft Corporation의 상표이며, 이 앱은 Microsoft와 관련이 없습니다.

@@ -1425,6 +1425,7 @@ ${forPrint ? '.doc ' : ''}a{color:#0563c1;text-decoration:underline}
         this.resetUndo(); this.layoutSoon();
         return;
       }
+      if (ext === 'hwpx') return this.loadHwpx(data);
       await OL.need('word');
       const zip = await JSZip.loadAsync(data);
       const meta = await readDocxMeta(zip);
@@ -1498,6 +1499,31 @@ ${forPrint ? '.doc ' : ''}a{color:#0563c1;text-decoration:underline}
       this.resetUndo();
       this.layoutSoon();
     }
+    /** 한글 문서(.hwpx) 열기 */
+    async loadHwpx(data) {
+      await OL.need('hwpx');
+      const r = await OL.hwpx.read(data, { registerImage: (bytes, mime) => this.registerImage(bytes, mime) });
+      Object.assign(this.def, r.def);
+      if (r.page && r.page.w > 200) {
+        Object.assign(this.page, r.page);
+        this.page.landscape = this.page.w > this.page.h;
+        const key = Object.keys(PAGE_SIZES).find((k) => { const z = PAGE_SIZES[k]; return Math.abs(Math.min(this.page.w, this.page.h) - Math.min(z.w, z.h) * MM) < 6 && Math.abs(Math.max(this.page.w, this.page.h) - Math.max(z.w, z.h) * MM) < 6; });
+        this.page.size = key || 'A4';
+      }
+      this.body.innerHTML = r.html;
+      const hf = r.hf;
+      this.headerEl.innerHTML = hf.header || ''; this.hf.header = !!(hf.header && this.headerEl.textContent.trim() || this.headerEl.querySelector('img'));
+      this.footerEl.innerHTML = hf.footer || ''; this.hf.footer = !!(hf.footer && this.footerEl.textContent.trim() || this.footerEl.querySelector('img'));
+      if (!this.hf.header) this.headerEl.innerHTML = '';
+      if (!this.hf.footer) this.footerEl.innerHTML = '';
+      this.hf.pageNum = hf.pageNum || null;
+      this.hf.firstOnly = !!hf.firstOnly;
+      this.hf.other = hf.firstOnly ? hf.other || { header: [], footer: [] } : null;
+      if (r.warn.length) this.importWarn = `이 문서의 ${r.warn.join('·')}은(는) 간단한 형태로 표시되거나 저장 시 빠질 수 있습니다.`;
+      this.applyPage();
+      this.resetUndo();
+      this.layoutSoon();
+    }
     tagDefaults() {
       const host = h('div', { class: 'wv-body ol-doc', style: { position: 'absolute', left: '-40000px', top: '0', width: '600px' } });
       host.style.setProperty('--doc-font', OL.fontStack(this.def.font));
@@ -1532,6 +1558,7 @@ ${forPrint ? '.doc ' : ''}a{color:#0563c1;text-decoration:underline}
       return c.innerHTML;
     }
     async toBlob(fmt) {
+      if (fmt === 'hwpx') { await OL.need('hwpx'); return OL.hwpx.write(this, { title: this.tab && this.tab.title }); }
       if (fmt === 'txt') return new Blob(['﻿' + this.plainText()], { type: 'text/plain;charset=utf-8' });
       if (fmt === 'html') return new Blob([this.printHTML()], { type: 'text/html;charset=utf-8' });
       await OL.need('word');

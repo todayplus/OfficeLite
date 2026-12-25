@@ -71,7 +71,7 @@
       inner.append(
         h('div', { class: 'home-head' }, h('h1', { text: '무엇을 만들까요?' }), h('p', { text: '문서·스프레드시트·프레젠테이션을 열고, 작성하고, 저장하세요. 파일을 이 창으로 끌어다 놓아도 열립니다.' })),
         h('div', { class: 'new-cards' },
-          card('word', '새 문서', '보고서·공문·회의록 (.docx)'),
+          card('word', '새 문서', '보고서·공문·회의록 (.docx·.hwpx)'),
           card('excel', '새 스프레드시트', '표·계산·차트 (.xlsx)'),
           card('ppt', '새 프레젠테이션', '발표 슬라이드 (.pptx)'),
           h('button', { class: 'new-card t-open', onclick: () => this.openPicker() }, h('span', { class: 'nc-ic', html: OL.icon('open') }), h('b', { text: '파일 열기' }), h('span', { text: 'Ctrl+O · 끌어다 놓기' }))),
@@ -408,7 +408,7 @@
         const dup = this.tabs.find((t) => t.ref && f.ref && t.ref.kind === 'path' && f.ref.kind === 'path' && t.ref.path === f.ref.path);
         if (dup) { this.activate(dup.id); continue; }
         const ext = OL.extOf(f.name);
-        const native = ext === TYPE_INFO[type].ext;
+        const native = this.isNativeExt(type, ext);
         const tab = this.createTab(type, OL.baseName(f.name), native ? f.ref : null, native ? f.name : null);
         this.activate(tab.id);
         const done = this.busy(`'${f.name}' 여는 중…`);
@@ -469,7 +469,7 @@
           { label: '새로 만들기', items: [{ t: 'big', icon: 'new', label: '새로 만들기', menu: [{ label: '새 문서', value: 'word', icon: 'word' }, { label: '새 스프레드시트', value: 'excel', icon: 'excel' }, { label: '새 프레젠테이션', value: 'ppt', icon: 'ppt' }, { sep: true }, { label: '업무 서식…', value: 'tpl', icon: 'template' }], onMenu: (v) => (v === 'tpl' ? this.showHome() : this.newDoc(v)) }, { t: 'big', icon: 'open', label: '열기', title: 'Ctrl+O', cmd: () => this.openPicker() }] },
           { label: '저장', items: [
             { t: 'big', icon: 'save', label: '저장', title: 'Ctrl+S', cmd: () => this.save(tab) },
-            { t: 'big', icon: 'saveas', label: '다른 이름으로', title: 'Ctrl+Shift+S', menu: this.saveAsMenu(tab), onMenu: (v) => (v === 'native' ? this.save(tab, true) : this.exportAs(tab, v)) },
+            { t: 'big', icon: 'saveas', label: '다른 이름으로', title: 'Ctrl+Shift+S', menu: this.saveAsMenu(tab), onMenu: (v) => (v === 'native' ? this.save(tab, true) : v === 'docx' || v === 'hwpx' ? this.save(tab, true, v) : this.exportAs(tab, v)) },
           ] },
           { label: '내보내기·인쇄', items: [
             { t: 'big', icon: 'pdf', label: 'PDF로 저장', cmd: () => OL.print.preview(tab, 'pdf') },
@@ -494,9 +494,15 @@
       });
       OL.ui.renderRibbon(this.ribbonEl, def, tab.ribbonCtx);
     },
+    /** 저장 형식: 문서는 파일 이름이 .hwpx면 한글 문서, 아니면 .docx */
+    nativeExt(tab) { return tab.type === 'word' && OL.extOf(tab.fileName || '') === 'hwpx' ? 'hwpx' : TYPE_INFO[tab.type].ext; },
+    isNativeExt(type, ext) { return ext === TYPE_INFO[type].ext || (type === 'word' && ext === 'hwpx'); },
     saveAsMenu(tab) {
+      if (tab.type === 'word') {
+        const cur = this.nativeExt(tab);
+        return [{ label: 'Word 문서 (.docx)', value: 'docx', icon: cur === 'docx' ? 'save' : undefined }, { label: '한글 문서 (.hwpx)', value: 'hwpx', icon: cur === 'hwpx' ? 'save' : undefined }, { label: '텍스트 (.txt)', value: 'txt' }, { label: '웹 페이지 (.html)', value: 'html' }, { label: 'PDF (.pdf)', value: 'pdf', icon: 'pdf' }];
+      }
       const base = [{ label: `${TYPE_INFO[tab.type].label} (.${TYPE_INFO[tab.type].ext})`, value: 'native', icon: 'save' }];
-      if (tab.type === 'word') base.push({ label: '텍스트 (.txt)', value: 'txt' }, { label: '웹 페이지 (.html)', value: 'html' });
       if (tab.type === 'excel') base.push({ label: 'CSV UTF-8 (.csv) — 현재 시트', value: 'csv' });
       base.push({ label: 'PDF (.pdf)', value: 'pdf', icon: 'pdf' });
       return base;
@@ -521,23 +527,25 @@
     },
 
     /* ---------- save / export ---------- */
-    async save(tab, saveAs) {
+    async save(tab, saveAs, fmt) {
       tab = tab || this.activeTab();
       if (!tab) return false;
       if (tab.type === 'compare') return tab.editor.saveTracked();
       const ed = tab.editor;
       if (ed.endEdit) ed.endEdit();
       if (ed.editing && ed.commitEdit) ed.commitEdit();
-      const info = TYPE_INFO[tab.type];
+      const ext = fmt || this.nativeExt(tab);
+      if (ext !== this.nativeExt(tab)) saveAs = true;
+      const desc = ext === 'hwpx' ? '한글 문서' : OL.FILE_TYPES[tab.type].desc;
       const done = this.busy('저장하는 중…');
       try {
-        const blob = await ed.toBlob(info.ext);
+        const blob = await ed.toBlob(ext);
         if (!saveAs && tab.ref && OL.fileio.canWrite(tab.ref)) {
           await OL.fileio.writeRef(tab.ref, blob);
           OL.toast(`'${tab.fileName || tab.title}' 저장됨`, { type: 'ok', ms: 1600 });
         } else {
-          const name = (tab.fileName && OL.extOf(tab.fileName) === info.ext ? OL.baseName(tab.fileName) : tab.title) + '.' + info.ext;
-          const r = await OL.fileio.saveAs(blob, name, info.ext, OL.FILE_TYPES[tab.type].desc);
+          const name = (tab.fileName && OL.extOf(tab.fileName) === ext ? OL.baseName(tab.fileName) : tab.title) + '.' + ext;
+          const r = await OL.fileio.saveAs(blob, name, ext, desc);
           if (!r) return false;
           if (r.ref) { tab.ref = r.ref; tab.fileName = r.name; tab.title = OL.baseName(r.name); }
           else { tab.fileName = r.name; OL.toast(`'${r.name}' 파일을 내려받았습니다. (브라우저는 원본에 바로 저장할 수 없어 내려받기로 저장합니다)`, { type: 'ok', ms: 4000 }); }
@@ -662,7 +670,7 @@
         if (tab.editor.editing || tab._saving) { this.scheduleAutosave(tab); return; }
         tab._saving = true;
         try {
-          const blob = await tab.editor.toBlob(TYPE_INFO[tab.type].ext);
+          const blob = await tab.editor.toBlob(this.nativeExt(tab));
           await OL.fileio.writeRef(tab.ref, blob);
           tab.dirty = false; tab.autosaved = Date.now();
           OL.db.del('recovery', tab.id);
@@ -818,7 +826,7 @@
       OL.modal({ title: '단축키', width: 640, body: h('table', { class: 'kv keys' }, rows.map(([k, v]) => h('tr', null, h('th', { text: k }), h('td', { text: v })))), buttons: [{ label: '닫기', value: true, primary: true }] });
     },
     licenses() {
-      const libs = [['JSZip', 'MIT'], ['docx-preview', 'Apache-2.0'], ['docx', 'MIT'], ['ExcelJS', 'MIT'], ['formula.js (@formulajs/formulajs)', 'MIT'], ['SSF (SheetJS Format)', 'Apache-2.0'], ['PptxGenJS', 'MIT'], ['Chart.js', 'MIT'], ['jsdiff', 'BSD-3-Clause']].concat(desk ? [['Electron', 'MIT']] : []);
+      const libs = [['JSZip', 'MIT'], ['docx-preview', 'Apache-2.0'], ['docx', 'MIT'], ['ExcelJS', 'MIT'], ['formula.js (@formulajs/formulajs)', 'MIT'], ['SSF (SheetJS Format)', 'Apache-2.0'], ['PptxGenJS', 'MIT'], ['Chart.js', 'MIT'], ['jsdiff', 'BSD-3-Clause'], ['python-hwpx (빈 한글 문서 골격)', 'Apache-2.0']].concat(desk ? [['Electron', 'MIT']] : []);
       OL.modal({ title: '오픈소스 라이선스', width: 520, body: h('div', null, h('p', { class: 'hint', text: '이 앱은 다음 오픈소스 라이브러리를 사용합니다. 각 라이브러리의 저작권은 해당 저작자에게 있으며, 전문은 THIRD_PARTY_NOTICES.txt 에 있습니다.' }), h('table', { class: 'kv' }, libs.map(([n, l]) => h('tr', null, h('th', { text: n }), h('td', { text: l })))), h('p', { class: 'hint' }, h('a', { href: 'THIRD_PARTY_NOTICES.txt', target: '_blank', text: '라이선스 전문 보기 (THIRD_PARTY_NOTICES.txt)', onclick: (e) => { if (desk) { e.preventDefault(); OL.modal({ title: '라이선스 전문', width: 760, body: h('iframe', { src: 'THIRD_PARTY_NOTICES.txt', style: { width: '100%', height: '60vh', border: '1px solid var(--line)', background: '#fff' } }), buttons: [{ label: '닫기', value: true, primary: true }] }); } } }))), buttons: [{ label: '닫기', value: true, primary: true }] });
     },
   };
