@@ -4,7 +4,7 @@
 (function () {
   'use strict';
   const OL = (window.OL = window.OL || {});
-  OL.VERSION = '1.1.0';
+  OL.VERSION = '1.2.0';
   OL.APP_NAME = '오피스 라이트';
 
   /* ---------- DOM helpers ---------- */

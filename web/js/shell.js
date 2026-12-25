@@ -35,7 +35,8 @@
       this.renderRecent();
       this.startBackupTimer();
       this.setupLaunch();
-      if ('serviceWorker' in navigator && location.protocol.startsWith('http') && !desk && !OL.inFrame && !OL.inArtifact) navigator.serviceWorker.register('sw.js').catch(() => {});
+      if ('serviceWorker' in navigator && location.protocol.startsWith('http') && !desk && !OL.inFrame && !OL.inArtifact) this.setupWebUpdates();
+      this.setupDeskUpdates();
       document.title = OL.APP_NAME;
     },
 
@@ -46,7 +47,9 @@
       this.titlebar = h('header', { id: 'titlebar' });
       const brand = h('button', { class: 'brand', title: '홈', onclick: () => this.showHome() }, h('span', { class: 'logo', html: '<svg viewBox="0 0 32 32"><rect x="2" y="7" width="15" height="19" rx="3" fill="#2f5fb3"/><rect x="9" y="4" width="15" height="19" rx="3" fill="#1e7b4d" opacity=".92"/><rect x="16" y="9" width="14" height="19" rx="3" fill="#c4512e" opacity=".92"/><path d="M19.5 15h7M19.5 18.5h7M19.5 22h4.5" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/></svg>' }), h('span', { class: 'brand-name', text: OL.APP_NAME }));
       this.tabstrip = h('nav', { id: 'tabstrip', role: 'tablist' });
+      this.updBtn = h('button', { class: 'upd-pill', hidden: true, onclick: () => this.updateDialog() });
       const actions = h('div', { class: 'title-actions' },
+        this.updBtn,
         h('button', { class: 'icon-btn', id: 'btn-theme', title: '밝게/어둡게', html: OL.icon('moon'), onclick: () => this.toggleTheme() }),
         h('button', { class: 'icon-btn', title: '화면 크기', html: OL.icon('textsize'), onclick: (e) => this.uiScaleMenu(e.currentTarget) }),
         h('button', { class: 'icon-btn', title: '설정', html: OL.icon('settings'), onclick: () => this.settingsDialog() }),
@@ -804,15 +807,101 @@
         { id: 'wordFont', label: '새 문서 기본 글꼴', type: 'select', value: OL.settings.get('wordFont', '맑은 고딕'), options: OL.FONTS },
         { id: 'wordSize', label: '새 문서 기본 글자 크기 (pt)', type: 'number', value: OL.settings.get('wordSize', 10), min: 6, max: 30, step: 0.5 },
         { id: 'author', label: '작성자 이름 (문서 정보·변경 내용 추적에 표시)', value: OL.settings.get('author', '') },
-      ], { width: 520 });
+      ].concat(desk && desk.updateConfig ? [{ id: 'autoUpdate', label: '자동 업데이트 (새 버전을 뒤에서 내려받아 앱을 닫을 때 설치)', type: 'checkbox', value: OL.settings.get('autoUpdate', true) }] : []), { width: 520 });
       if (!r) return;
       Object.keys(r).forEach((k) => OL.settings.set(k, k === 'uiScale' || k === 'backupSec' || k === 'wordSize' ? +r[k] : r[k]));
       this.applyTheme(); this.applyUIScale(); this.startBackupTimer();
+      if (desk && desk.updateConfig && 'autoUpdate' in r) desk.updateConfig({ auto: !!r.autoUpdate });
       if (r.autosaveFile) this.tabs.forEach((t) => t.dirty && this.scheduleAutosave(t));
       OL.toast('설정을 저장했습니다.', 'ok');
     },
+    /* ---------- 업데이트 ---------- */
+    setupDeskUpdates() {
+      if (!desk || !desk.onUpdate) return;
+      desk.onUpdate((st) => this.onUpdate(st));
+      desk.updateConfig({ auto: !!OL.settings.get('autoUpdate', true) }).then((st) => this.onUpdate(st)).catch(() => {});
+    },
+    onUpdate(st) {
+      if (!st) return;
+      const prev = this.upd ? this.upd.state : null;
+      this.upd = st;
+      const b = this.updBtn;
+      const show = { downloading: `업데이트 받는 중 ${st.percent || 0}%`, ready: '업데이트 설치', available: '새 버전', portable: '새 버전' }[st.state];
+      b.hidden = !show;
+      if (show) { b.textContent = show; b.title = st.version ? `새 버전 v${st.version}` : ''; b.classList.toggle('ready', st.state === 'ready' || st.state === 'portable' || st.state === 'available'); }
+      if (st.state === 'ready' && prev !== 'ready') OL.toast(`새 버전 v${st.version}을 받아 두었습니다. 앱을 닫으면 설치되고, 바로 적용하려면 다시 시작하세요.`, { ms: 15000, action: { label: '지금 다시 시작', fn: () => this.restartForUpdate() } });
+      if (st.state === 'portable' && prev !== 'portable') OL.toast(`새 버전 v${st.version}이 나왔습니다. 포터블판은 새 파일을 내려받아 쓰세요.`, { ms: 12000, action: { label: '내려받기', fn: () => OL.openExternal(st.url) } });
+      if (this._updManual && !['checking', 'downloading'].includes(st.state)) {
+        this._updManual = false;
+        if (st.state === 'latest') OL.toast(`최신 버전입니다 (v${st.current || OL.VERSION}).`, 'ok');
+        else if (st.state === 'error') OL.toast('업데이트를 확인하지 못했습니다: ' + (st.error || '인터넷 연결을 확인하세요.'), 'warn');
+        else if (st.state === 'dev') OL.toast('개발용 실행에서는 업데이트를 확인하지 않습니다.', 'info');
+        else if (st.state === 'unavailable') OL.toast('이 실행 방식에서는 자동 업데이트를 쓸 수 없습니다.', 'warn');
+      }
+      if (this._updManual && st.state === 'downloading' && prev !== 'downloading') OL.toast(`새 버전 v${st.version}을 내려받는 중입니다.`, { ms: 4000 });
+    },
+    async checkUpdates() {
+      if (desk && desk.updateCheck) {
+        if (this.upd && (this.upd.state === 'ready' || this.upd.state === 'portable')) return this.updateDialog();
+        this._updManual = true;
+        OL.toast('업데이트를 확인하는 중…', { ms: 2000 });
+        try { this.onUpdate(await desk.updateCheck()); } catch (e) { this._updManual = false; OL.toast('업데이트를 확인하지 못했습니다.', 'warn'); }
+        return;
+      }
+      if (this.swReg) {
+        try {
+          await this.swReg.update();
+          if (this.swReg.installing || this.swReg.waiting) OL.toast('새 버전을 받는 중입니다. 잠시 뒤 새로고침 안내가 나옵니다.', { ms: 4000 });
+          else OL.toast(`최신 버전입니다 (v${OL.VERSION}).`, 'ok');
+        } catch (e) { OL.toast('업데이트를 확인하지 못했습니다. 인터넷 연결을 확인하세요.', 'warn'); }
+      }
+    },
+    async updateDialog() {
+      const st = this.upd;
+      if (this.webUpdate) return this.reloadForUpdate();
+      if (!st) return;
+      if (st.state === 'downloading') { OL.toast(`새 버전 v${st.version}을 내려받는 중입니다 (${st.percent || 0}%). 다 받으면 알려 드립니다.`, { ms: 3500 }); return; }
+      if (st.state === 'portable') {
+        const v = await OL.modal({ title: '새 버전', body: h('div', { class: 'msg', text: `오피스 라이트 v${st.version}이 나왔습니다. (지금 v${st.current || OL.VERSION})\n포터블판은 스스로 바뀔 수 없으니, 새 파일을 내려받아 지금 파일 대신 쓰세요.` }), buttons: [{ label: '닫기', value: false }, { label: '내려받기', value: true, primary: true }] });
+        if (v) OL.openExternal(st.url);
+        return;
+      }
+      if (st.state === 'available') { this._updManual = true; this.onUpdate(await desk.updateCheck()); return; }
+      if (st.state !== 'ready') return;
+      const v = await OL.modal({ title: '업데이트 설치', body: h('div', { class: 'msg', text: `새 버전 v${st.version}을 받아 두었습니다. (지금 v${st.current || OL.VERSION})\n\n· 지금 다시 시작: 저장하지 않은 문서는 저장할지 물은 뒤 창을 닫고, 설치가 끝나면 다시 엽니다.\n· 나중에: 다음에 앱을 닫을 때 자동으로 설치됩니다.` }), buttons: [{ label: '나중에', value: false }, { label: '지금 다시 시작', value: true, primary: true }] });
+      if (v) this.restartForUpdate();
+    },
+    async restartForUpdate() {
+      if (!desk || !desk.updateRestart) return;
+      const ok = await desk.updateRestart();
+      if (!ok) OL.toast('지금은 다시 시작할 수 없습니다. 앱을 닫으면 설치됩니다.', 'warn');
+    },
+    setupWebUpdates() {
+      const had = !!navigator.serviceWorker.controller;
+      navigator.serviceWorker.register('sw.js').then((reg) => {
+        this.swReg = reg;
+        setInterval(() => reg.update().catch(() => {}), 60 * 60 * 1000);
+      }).catch(() => {});
+      // 새 버전의 서비스 워커가 자리 잡으면(배포 뒤) 새로고침 안내
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (!had || this.webUpdate) return;
+        this.webUpdate = true;
+        this.updBtn.hidden = false; this.updBtn.textContent = '새 버전 · 새로고침'; this.updBtn.classList.add('ready');
+        OL.toast('오피스 라이트 새 버전이 나왔습니다. 문서를 저장한 뒤 새로고침하면 적용됩니다.', { ms: 15000, action: { label: '새로고침', fn: () => this.reloadForUpdate() } });
+      });
+    },
+    async reloadForUpdate() {
+      if (this.tabs.some((t) => t.dirty)) {
+        const v = await OL.modal({ title: '새로고침', body: h('div', { class: 'msg', text: '저장하지 않은 문서가 있습니다. 새로고침해도 자동 백업에서 복구할 수 있지만, 먼저 저장하는 것이 안전합니다.' }), buttons: [{ label: '취소', value: false }, { label: '그래도 새로고침', value: true, danger: true }] });
+        if (!v) return;
+        try { await this.backupAll(); } catch (e) { /* 그대로 진행 */ }
+      }
+      location.reload();
+    },
     async helpMenu(anchor) {
-      const v = await OL.menu([{ label: '사용 설명서', value: 'manual', icon: 'help', shortcut: 'F1' }, { label: '단축키 보기', value: 'keys' }, { sep: true }, { label: '오픈소스 라이선스', value: 'lic' }, { label: `${OL.APP_NAME} 정보`, value: 'about', icon: 'info' }], anchor, { alignRight: true });
+      const canUpd = !!(desk && desk.updateCheck) || !!this.swReg;
+      const v = await OL.menu([{ label: '사용 설명서', value: 'manual', icon: 'help', shortcut: 'F1' }, { label: '단축키 보기', value: 'keys' }, { sep: true }].concat(canUpd ? [{ label: '업데이트 확인', value: 'update' }] : [], [{ label: '오픈소스 라이선스', value: 'lic' }, { label: `${OL.APP_NAME} 정보`, value: 'about', icon: 'info' }]), anchor, { alignRight: true });
+      if (v === 'update') return this.checkUpdates();
       if (v === 'manual') { if (desk && desk.openManual) desk.openManual(); else window.open('manual.html', '_blank'); }
       else if (v === 'keys') this.shortcuts();
       else if (v === 'lic') this.licenses();
@@ -826,7 +915,7 @@
       OL.modal({ title: '단축키', width: 640, body: h('table', { class: 'kv keys' }, rows.map(([k, v]) => h('tr', null, h('th', { text: k }), h('td', { text: v })))), buttons: [{ label: '닫기', value: true, primary: true }] });
     },
     licenses() {
-      const libs = [['JSZip', 'MIT'], ['docx-preview', 'Apache-2.0'], ['docx', 'MIT'], ['ExcelJS', 'MIT'], ['formula.js (@formulajs/formulajs)', 'MIT'], ['SSF (SheetJS Format)', 'Apache-2.0'], ['PptxGenJS', 'MIT'], ['Chart.js', 'MIT'], ['jsdiff', 'BSD-3-Clause'], ['python-hwpx (빈 한글 문서 골격)', 'Apache-2.0']].concat(desk ? [['Electron', 'MIT']] : []);
+      const libs = [['JSZip', 'MIT'], ['docx-preview', 'Apache-2.0'], ['docx', 'MIT'], ['ExcelJS', 'MIT'], ['formula.js (@formulajs/formulajs)', 'MIT'], ['SSF (SheetJS Format)', 'Apache-2.0'], ['PptxGenJS', 'MIT'], ['Chart.js', 'MIT'], ['jsdiff', 'BSD-3-Clause'], ['python-hwpx (빈 한글 문서 골격)', 'Apache-2.0']].concat(desk ? [['Electron', 'MIT'], ['electron-updater (자동 업데이트, 의존: semver ISC, js-yaml·fs-extra·lazy-val·lodash.isequal·lodash.escaperegexp·tiny-typed-emitter·builder-util-runtime MIT)', 'MIT']] : []);
       OL.modal({ title: '오픈소스 라이선스', width: 520, body: h('div', null, h('p', { class: 'hint', text: '이 앱은 다음 오픈소스 라이브러리를 사용합니다. 각 라이브러리의 저작권은 해당 저작자에게 있으며, 전문은 THIRD_PARTY_NOTICES.txt 에 있습니다.' }), h('table', { class: 'kv' }, libs.map(([n, l]) => h('tr', null, h('th', { text: n }), h('td', { text: l })))), h('p', { class: 'hint' }, h('a', { href: 'THIRD_PARTY_NOTICES.txt', target: '_blank', text: '라이선스 전문 보기 (THIRD_PARTY_NOTICES.txt)', onclick: (e) => { if (desk) { e.preventDefault(); OL.modal({ title: '라이선스 전문', width: 760, body: h('iframe', { src: 'THIRD_PARTY_NOTICES.txt', style: { width: '100%', height: '60vh', border: '1px solid var(--line)', background: '#fff' } }), buttons: [{ label: '닫기', value: true, primary: true }] }); } } }))), buttons: [{ label: '닫기', value: true, primary: true }] });
     },
   };

@@ -27,4 +27,10 @@ contextBridge.exposeInMainWorld('olDesktop', {
   setTitle: (t) => ipcRenderer.send('ol:set-title', t),
   openManual: () => ipcRenderer.send('ol:open-manual'),
   pathForFile: (file) => { try { return webUtils.getPathForFile(file) || null; } catch (e) { return null; } },
+  // 자동 업데이트
+  updateStatus: () => ipcRenderer.invoke('ol:update-status'),
+  updateCheck: () => ipcRenderer.invoke('ol:update-check'),
+  updateConfig: (o) => ipcRenderer.invoke('ol:update-config', o || {}),
+  updateRestart: () => ipcRenderer.invoke('ol:update-restart'),
+  onUpdate: (fn) => { ipcRenderer.on('ol:update', (_e, s) => fn(s)); },
 });

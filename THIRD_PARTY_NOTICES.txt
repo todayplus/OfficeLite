@@ -687,3 +687,26 @@ under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
 CONDITIONS OF ANY KIND, either express or implied. See the License for the
 specific language governing permissions and limitations under the License.
 (오피스 라이트는 이 골격의 header.xml·section0.xml 구조를 줄여 담아 .hwpx 저장에 씁니다.)
+
+
+--------------------------------------------------------------------------------
+electron-updater (윈도우 설치판 자동 업데이트) — MIT License
+https://github.com/electron-userland/electron-builder
+Copyright (c) 2015 Loopline Systems
+함께 들어가는 라이브러리: builder-util-runtime(MIT), fs-extra(MIT), js-yaml(MIT),
+lazy-val(MIT), lodash.escaperegexp(MIT), lodash.isequal(MIT), semver(ISC),
+tiny-typed-emitter(MIT). 각 라이브러리의 저작권은 해당 저작자에게 있습니다.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+of the Software, and to permit persons to whom the Software is furnished to do
+so, subject to the following conditions: The above copyright notice and this
+permission notice shall be included in all copies or substantial portions of
+the Software. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND.
+
+semver — ISC License, Copyright (c) Isaac Z. Schlueter and Contributors.
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.

@@ -5,7 +5,7 @@
  * 다른 오피스 라이트 창 위에 놓으면 그 창으로 옮겨집니다.
  */
 'use strict';
-const { app, BrowserWindow, ipcMain, dialog, shell, Menu, screen } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, Menu, screen, net } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -13,7 +13,7 @@ const crypto = require('crypto');
 
 const WEB = path.join(__dirname, '..', 'web');
 const ICON = path.join(__dirname, '..', 'build', 'icon.png');
-const OPEN_EXTS = new Set(['.docx', '.xlsx', '.xlsm', '.pptx', '.csv', '.txt', '.md', '.htm', '.html']);
+const OPEN_EXTS = new Set(['.docx', '.hwpx', '.xlsx', '.xlsm', '.pptx', '.csv', '.txt', '.md', '.htm', '.html']);
 const MAX_FILE = 300 * 1024 * 1024;
 const HANDOVER_TIMEOUT = 20000;
 
@@ -307,9 +307,94 @@ ipcMain.on('ol:set-title', (e, t) => { const st = from(e); if (st) st.win.setTit
 ipcMain.on('ol:open-manual', (e) => { if (from(e)) openManual(); });
 ipcMain.on('ol:confirm-close', (e) => { const st = from(e); if (st) { st.closeConfirmed = true; st.win.close(); } });
 
+/* ---------- 자동 업데이트 ----------
+ * 설치판: 깃허브 릴리스(latest.yml)에서 새 버전을 찾아 뒤에서 내려받고, 앱을 닫을 때 조용히 설치.
+ *         '지금 다시 시작'을 고르면 창을 모두 닫은 뒤(저장 확인 거침) 설치하고 다시 실행.
+ * 포터블판: 스스로 바뀔 수 없어 새 버전이 있으면 알려 주고 내려받기 주소를 줌. */
+const REPO = 'todayplus/OfficeLite';
+const RELEASES = `https://github.com/${REPO}/releases/latest`;
+const PORTABLE = !!process.env.PORTABLE_EXECUTABLE_DIR;
+const upd = { state: 'idle', version: null, percent: 0, error: '', current: app.getVersion(), portable: PORTABLE, url: RELEASES, auto: true };
+let updater = null;
+let updRestart = false;
+let updRestartTimer = null;
+
+function updSet(o) {
+  Object.assign(upd, o);
+  for (const st of wins.values()) if (st.ready && !st.win.isDestroyed()) st.win.webContents.send('ol:update', { ...upd });
+}
+function newer(a, b) {
+  const pa = String(a).split(/[.-]/).map((x) => parseInt(x, 10) || 0), pb = String(b).split(/[.-]/).map((x) => parseInt(x, 10) || 0);
+  for (let i = 0; i < 3; i++) { if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0); }
+  return false;
+}
+function getUpdater() {
+  if (updater !== null) return updater;
+  updater = false;
+  if (!app.isPackaged || PORTABLE) return updater;
+  try {
+    const u = require('electron-updater').autoUpdater;
+    u.autoDownload = true;
+    u.autoInstallOnAppQuit = true;
+    u.allowPrerelease = false;
+    u.logger = null;
+    u.on('update-available', (i) => updSet({ state: u.autoDownload ? 'downloading' : 'available', version: i.version, percent: 0, error: '' }));
+    u.on('update-not-available', () => updSet({ state: 'latest', error: '' }));
+    u.on('download-progress', (p) => updSet({ state: 'downloading', percent: Math.round(p.percent || 0) }));
+    u.on('update-downloaded', (i) => updSet({ state: 'ready', version: i.version, percent: 100, error: '' }));
+    u.on('error', (err) => { if (upd.state !== 'ready') updSet({ state: 'error', error: String((err && err.message) || err).split('\n')[0].slice(0, 200) }); });
+    updater = u;
+  } catch (e) { updater = false; }
+  return updater;
+}
+async function checkUpdate(manual) {
+  if (upd.state === 'ready' || upd.state === 'downloading' || upd.state === 'checking') return { ...upd };
+  if (!app.isPackaged) { updSet({ state: 'dev' }); return { ...upd }; }
+  updSet({ state: 'checking', error: '' });
+  try {
+    if (PORTABLE) {
+      const r = await net.fetch(`https://api.github.com/repos/${REPO}/releases/latest`, { headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'OfficeLite' } });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const j = await r.json();
+      const v = String(j.tag_name || '').replace(/^v/i, '');
+      const asset = (j.assets || []).find((a) => /Portable.*\.exe$/i.test(a.name));
+      if (v && newer(v, app.getVersion())) updSet({ state: 'portable', version: v, url: (asset && asset.browser_download_url) || j.html_url || RELEASES });
+      else updSet({ state: 'latest' });
+    } else {
+      const u = getUpdater();
+      if (!u) { updSet({ state: 'unavailable' }); return { ...upd }; }
+      u.autoDownload = manual || upd.auto;
+      await u.checkForUpdates();
+    }
+  } catch (e) {
+    updSet({ state: 'error', error: String((e && e.message) || e).split('\n')[0].slice(0, 200) });
+  }
+  return { ...upd };
+}
+
+ipcMain.handle('ol:update-status', (e) => (from(e) ? { ...upd } : null));
+ipcMain.handle('ol:update-check', (e) => (from(e) ? checkUpdate(true) : null));
+ipcMain.handle('ol:update-config', (e, o = {}) => { if (from(e) && typeof o.auto === 'boolean') upd.auto = o.auto; return { ...upd }; });
+ipcMain.handle('ol:update-restart', (e) => {
+  if (!from(e) || upd.state !== 'ready' || !updater) return false;
+  updRestart = true;
+  // 창마다 저장 확인을 거쳐 닫힘. 누가 '취소'해서 창이 남으면 다시 시작은 거두고 다음에 닫을 때 설치
+  clearTimeout(updRestartTimer);
+  updRestartTimer = setTimeout(() => { if (wins.size) updRestart = false; }, 120000);
+  for (const st of [...wins.values()]) if (!st.win.isDestroyed()) st.win.close();
+  return true;
+});
+
 /* ---------- app lifecycle ---------- */
 app.whenReady().then(() => {
   Menu.setApplicationMenu(null);
   lastFocused = createWindow({ primary: true });
+  if (app.isPackaged) {
+    setTimeout(() => { if (upd.auto) checkUpdate(false); }, 20000);
+    setInterval(() => { if (upd.auto) checkUpdate(false); }, 6 * 60 * 60 * 1000);
+  }
 });
-app.on('window-all-closed', () => app.quit());
+app.on('window-all-closed', () => {
+  if (updRestart && upd.state === 'ready' && updater) { updater.quitAndInstall(true, true); return; }
+  app.quit();
+});
