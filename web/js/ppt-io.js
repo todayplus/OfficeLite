@@ -44,6 +44,10 @@
   function rgbToHex(r, g, b) { return '#' + [r, g, b].map((x) => Math.round(Math.max(0, Math.min(255, x))).toString(16).padStart(2, '0')).join(''); }
   function rgb2hsl(r, g, b) { r /= 255; g /= 255; b /= 255; const mx = Math.max(r, g, b), mn = Math.min(r, g, b); let hh = 0, s = 0; const l = (mx + mn) / 2; if (mx !== mn) { const d = mx - mn; s = l > 0.5 ? d / (2 - mx - mn) : d / (mx + mn); hh = mx === r ? (g - b) / d + (g < b ? 6 : 0) : mx === g ? (b - r) / d + 2 : (r - g) / d + 4; hh /= 6; } return [hh, s, l]; }
   function hsl2rgb(hh, s, l) { if (!s) return [l * 255, l * 255, l * 255]; const q = l < 0.5 ? l * (1 + s) : l + s - l * s, p = 2 * l - q; const f = (t) => { if (t < 0) t += 1; if (t > 1) t -= 1; if (t < 1 / 6) return p + (q - p) * 6 * t; if (t < 1 / 2) return q; if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6; return p; }; return [f(hh + 1 / 3) * 255, f(hh) * 255, f(hh - 1 / 3) * 255]; }
+  // Office applies tint/shade in linear light (sRGB → linear → mix → sRGB)
+  function toL(x) { x /= 255; return x <= 0.04045 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4); }
+  function toS(x) { x = Math.max(0, Math.min(1, x)); return 255 * (x <= 0.0031308 ? x * 12.92 : 1.055 * Math.pow(x, 1 / 2.4) - 0.055); }
+  function tintHex(hex, v) { const [r, g, b] = hexToRgb(hex); return rgbToHex(...[r, g, b].map((x) => toS(toL(x) * v + (1 - v)))); }
   function applyMods(hex, el) {
     let [r, g, b] = hexToRgb(hex);
     let alpha = 1;
@@ -52,8 +56,8 @@
       switch (m.localName) {
         case 'lumMod': { const [hh, s, l] = rgb2hsl(r, g, b); [r, g, b] = hsl2rgb(hh, s, Math.min(1, l * v)); break; }
         case 'lumOff': { const [hh, s, l] = rgb2hsl(r, g, b); [r, g, b] = hsl2rgb(hh, s, Math.min(1, l + v)); break; }
-        case 'tint': r = r + (255 - r) * (1 - v); g = g + (255 - g) * (1 - v); b = b + (255 - b) * (1 - v); break;
-        case 'shade': r *= v; g *= v; b *= v; break;
+        case 'tint': [r, g, b] = [r, g, b].map((x) => toS(toL(x) * v + (1 - v))); break;
+        case 'shade': [r, g, b] = [r, g, b].map((x) => toS(toL(x) * v)); break;
         case 'satMod': { const [hh, s, l] = rgb2hsl(r, g, b); [r, g, b] = hsl2rgb(hh, Math.min(1, s * v), l); break; }
         case 'alpha': alpha = v; break;
       }
@@ -112,6 +116,8 @@
     const out = newPres(W, H);
     const sldIds = Array.from(pres.getElementsByTagNameNS('*', 'sldId'));
     const warnings = new Set();
+    const tsRel = Object.values(presRels).find((r) => r.type === 'tableStyles');
+    const tblStyles = tsRel ? await xml(tsRel.target) : null;
 
     // theme (from first master)
     let theme = { colors: {}, major: {}, minor: {} };
@@ -186,6 +192,16 @@
         }
         const r = applyMods(hex, c);
         return r.alpha < 0.05 ? null : r.hex;
+      };
+      const fillAlpha = (spPr, styleEl) => {
+        let c = null;
+        if (spPr) {
+          if (ch(spPr, 'noFill') || ch(spPr, 'gradFill') || ch(spPr, 'pattFill') || ch(spPr, 'blipFill') || ch(spPr, 'grpFill')) return 1;
+          const sf = ch(spPr, 'solidFill'); if (sf) c = sf.firstElementChild;
+        }
+        if (!c && !(spPr && ch(spPr, 'solidFill'))) { const fr = styleEl && ch(styleEl, 'fillRef'); if (fr && +fr.getAttribute('idx') > 0) c = fr.firstElementChild; }
+        const a = c && ch(c, 'alpha');
+        return a ? Math.max(0, Math.min(1, +a.getAttribute('val') / 100000)) : 1;
       };
       const fillOf = (spPr, styleEl, ctx) => {
         if (spPr) {
@@ -409,8 +425,9 @@
           const fontRef = styleEl && ch(styleEl, 'fontRef');
           const defColor = fontRef && fontRef.firstElementChild ? colorOf(fontRef.firstElementChild, ctx) : null;
           let fill = fillOf(spPr, styleEl, ctx);
+          let fillA = fill ? fillAlpha(spPr, styleEl) : 1;
           let line = lineOf(spPr, styleEl, ctx);
-          if (fill === undefined && layPhEl) fill = fillOf(ch(layPhEl, 'spPr'), null, ctx);
+          if (fill === undefined && layPhEl) { fill = fillOf(ch(layPhEl, 'spPr'), null, ctx); if (fill) fillA = fillAlpha(ch(layPhEl, 'spPr'), null); }
           if (line === undefined && layPhEl) line = lineOf(ch(layPhEl, 'spPr'), null, ctx);
           if (fill === undefined) fill = null;
           if (line === undefined) line = null;
@@ -420,6 +437,7 @@
             return [{ id: OL.uid('e'), type: 'line', x: xf.x, y: xf.y, w: Math.max(1, xf.w), h: Math.max(0, xf.h), rot: xf.rot, flipH: xf.flipH, flipV: xf.flipV, line: ln, locked: opts.locked }];
           }
           const el = { id: OL.uid('e'), type: 'shape', shape: SHAPES[prst] ? prst : 'rect', x: xf.x, y: xf.y, w: xf.w, h: xf.h, rot: xf.rot || 0, fill, line, locked: opts.locked };
+          if (fill && fillA < 0.999) el.fillA = Math.round(fillA * 1000) / 1000;
           if (!SHAPES[prst] && geom) warnings.add('일부 도형');
           if (xf.flipH) el.flipH = true;
           if (xf.flipV) el.flipV = true;
@@ -480,6 +498,20 @@
             const tbl = gd.getElementsByTagNameNS('*', 'tbl')[0];
             return tbl ? [parseTable(tbl, xf, rels)] : [];
           }
+          if (/chart/.test(uri) && OL.chartx) {
+            const cEl = Array.from(gd.children).find((c) => c.localName === 'chart');
+            const cr = cEl && rels[rAttr(cEl, 'id')];
+            const cDoc = cr && !cr.external ? await xml(cr.target) : null;
+            if (cDoc) {
+              try {
+                const spec = OL.chartx.parse(cDoc, { color: (c) => colorOf(c, ctxBase), font: (th.minor && (th.minor.ea || th.minor.latin)) || out.theme.font, accents: ['accent1', 'accent2', 'accent3', 'accent4', 'accent5', 'accent6'].map((k) => th.colors[k] || out.theme.accent[0]) });
+                if (spec && OL.chartx.canDraw(spec)) {
+                  if (spec.plots.some((p) => !OL.chartx.DRAWABLE[p.kind])) warnings.add('일부 차트 형식');
+                  return [{ id: OL.uid('e'), type: 'chart', x: xf.x, y: xf.y, w: xf.w, h: xf.h, chart: spec, locked: opts.locked }];
+                }
+              } catch (e) { console.warn('chart parse failed', e); }
+            }
+          }
           warnings.add(/chart/.test(uri) ? '차트' : /diagram/.test(uri) ? 'SmartArt' : '개체');
           return [{ id: OL.uid('e'), type: 'shape', shape: 'rect', x: xf.x, y: xf.y, w: xf.w, h: xf.h, fill: '#f7f7f7', line: { color: '#bfbfbf', w: 1, dash: 'dash' }, paras: [para(/chart/.test(uri) ? '차트 (이 앱에서는 표시할 수 없음)' : /diagram/.test(uri) ? 'SmartArt (표시할 수 없음)' : '개체', { align: 'center' }, { color: '#7f7f7f', size: 14 })], valign: 'middle', locked: opts.locked }];
         }
@@ -509,32 +541,76 @@
         const grid = path(tbl, 'tblGrid');
         const colW = chs(grid, 'gridCol').map((g) => +g.getAttribute('w') / EMU);
         const tblPr = ch(tbl, 'tblPr');
-        const firstRow = tblPr && tblPr.getAttribute('firstRow') === '1', band = tblPr && tblPr.getAttribute('bandRow') === '1';
+        const flag = (k) => !!tblPr && (tblPr.getAttribute(k) === '1' || tblPr.getAttribute(k) === 'true');
+        const firstRow = flag('firstRow'), band = flag('bandRow'), lastRow = flag('lastRow'), firstCol = flag('firstCol'), lastCol = flag('lastCol'), bandCol = flag('bandCol');
         const acc = th.colors.accent1 || '#4472c4';
+        // table style (ppt/tableStyles.xml, else well-known built-in ids)
+        const sidEl = tblPr && ch(tblPr, 'tableStyleId');
+        const sid = sidEl ? sidEl.textContent.trim() : '';
+        const stEl = sid && tblStyles ? Array.from(tblStyles.getElementsByTagNameNS('*', 'tblStyle')).find((x) => x.getAttribute('styleId') === sid) : null;
+        const MS2 = { '{073A0DAA-6AF3-43AB-8588-CEC1D06C72B9}': 'dk1', '{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}': 'accent1', '{21E4AEA4-8DFA-4A89-87EB-49C32662AFE8}': 'accent2', '{F5AB1C69-6EDB-4FF4-983F-18BD219EF322}': 'accent3', '{00A15C55-8517-42AA-B614-E9B94910E393}': 'accent4', '{7DF18680-E054-41AD-8BC1-D1AEF772440D}': 'accent5', '{93296810-A885-4BE3-A3E7-6D5BEEA58F35}': 'accent6' };
+        const ms2 = !stEl && MS2[sid.toUpperCase()] ? (th.colors[MS2[sid.toUpperCase()]] || acc) : null;
+        const partFill = (part) => {
+          const ts = part && ch(part, 'tcStyle'); if (!ts) return undefined;
+          const f = ch(ts, 'fill');
+          if (f) { if (ch(f, 'noFill')) return null; const sf = ch(f, 'solidFill'); if (sf) return colorOf(sf, ctxBase); }
+          const fr = ch(ts, 'fillRef'); if (fr && fr.firstElementChild) return colorOf(fr.firstElementChild, ctxBase);
+          return undefined;
+        };
+        const partText = (part) => {
+          const tx = part && ch(part, 'tcTxStyle'); if (!tx) return null;
+          const c = Array.from(tx.children).find((x) => /Clr$/.test(x.localName));
+          return { color: c ? colorOf(c, ctxBase) : undefined, b: tx.getAttribute('b') === 'on' ? 1 : tx.getAttribute('b') === 'off' ? 0 : undefined };
+        };
+        const nRows = chs(tbl, 'tr').length, nCols = colW.length;
+        const styleFor = (ri, ci) => {
+          if (!stEl) return null;
+          const parts = ['wholeTbl'];
+          if (bandCol) parts.push(((ci - (firstCol ? 1 : 0)) % 2 === 0) ? 'band1V' : 'band2V');
+          if (band) { const k = ri - (firstRow ? 1 : 0); if (k >= 0 && !(lastRow && ri === nRows - 1)) parts.push(k % 2 === 0 ? 'band1H' : 'band2H'); }
+          if (lastCol && ci === nCols - 1) parts.push('lastCol');
+          if (firstCol && ci === 0) parts.push('firstCol');
+          if (lastRow && ri === nRows - 1) parts.push('lastRow');
+          if (firstRow && ri === 0) parts.push('firstRow');
+          const o = { fill: undefined, color: undefined, b: undefined };
+          parts.forEach((n) => { const p = ch(stEl, n); if (!p) return; const f = partFill(p); if (f !== undefined) o.fill = f; const t = partText(p); if (t) { if (t.color) o.color = t.color; if (t.b !== undefined) o.b = t.b; } });
+          return o;
+        };
+        let border = { color: tblPr && firstRow ? '#ffffff' : '#000000', w: 1 };
+        if (stEl) {
+          const wb = path(stEl, 'wholeTbl', 'tcStyle', 'tcBdr');
+          const ln = wb && ['insideH', 'insideV', 'left', 'top', 'bottom', 'right'].map((k) => path(wb, k, 'ln')).find(Boolean);
+          if (ln) { const sf = ch(ln, 'solidFill'); border = { color: (sf && colorOf(sf, ctxBase)) || (ch(ln, 'noFill') ? 'transparent' : '#000000'), w: Math.max(0.5, +(ln.getAttribute('w') || 12700) / EMU) }; }
+          else if (wb && !wb.children.length) border = { color: 'transparent', w: 1 };
+        }
         const rows = [], rowH = [];
         chs(tbl, 'tr').forEach((tr, ri) => {
           rowH.push(+tr.getAttribute('h') / EMU);
           const row = [];
-          chs(tr, 'tc').forEach((tc) => {
+          chs(tr, 'tc').forEach((tc, ci) => {
             const cell = {};
+            const sty = styleFor(ri, ci);
             if (tc.getAttribute('hMerge') === '1' || tc.getAttribute('vMerge') === '1') cell.merged = true;
             if (tc.getAttribute('gridSpan')) cell.cs = +tc.getAttribute('gridSpan');
             if (tc.getAttribute('rowSpan')) cell.rs = +tc.getAttribute('rowSpan');
             const tcPr = ch(tc, 'tcPr');
             const head = firstRow && ri === 0;
             const tx = ch(tc, 'txBody');
-            const defColor = head ? '#ffffff' : th.colors[clrMap.tx1 || 'dk1'] || '#000000';
+            const defColor = sty && sty.color ? sty.color : head ? '#ffffff' : th.colors[clrMap.tx1 || 'dk1'] || '#000000';
             cell.paras = tx ? readTx(tx, 'other', { lists: [], bodyPr: {} }, ctxBase, rels, defColor).paras : [para('')];
-            if (head) cell.paras.forEach((p) => p.runs.forEach((r) => { if (r.b === undefined) r.b = 1; }));
+            const bold = sty ? sty.b : head ? 1 : undefined;
+            if (bold) cell.paras.forEach((p) => p.runs.forEach((r) => { if (r.b === undefined) r.b = 1; }));
             let fill = tcPr ? fillOf(tcPr, null, ctxBase) : undefined;
-            if (fill === undefined) fill = head ? acc : band ? ((ri - (firstRow ? 1 : 0)) % 2 === 0 ? mixHex(acc, '#ffffff', 0.8) : mixHex(acc, '#ffffff', 0.9)) : null;
+            if (fill === undefined && sty) fill = sty.fill === undefined ? null : sty.fill;
+            if (fill === undefined && ms2) { const k = ri - (firstRow ? 1 : 0); fill = head ? ms2 : band && k >= 0 && k % 2 === 0 ? tintHex(ms2, 0.4) : tintHex(ms2, 0.2); }
+            if (fill === undefined) fill = head ? acc : band ? ((ri - (firstRow ? 1 : 0)) % 2 === 0 ? tintHex(acc, 0.4) : tintHex(acc, 0.2)) : null;
             if (fill) cell.fill = fill;
             if (tcPr && tcPr.getAttribute('anchor')) cell.valign = tcPr.getAttribute('anchor') === 'ctr' ? 'middle' : tcPr.getAttribute('anchor') === 'b' ? 'bottom' : 'top';
             row.push(cell);
           });
           rows.push(row);
         });
-        return { id: OL.uid('e'), type: 'table', x: xf.x, y: xf.y, w: xf.w || colW.reduce((a, b) => a + b, 0), h: xf.h || rowH.reduce((a, b) => a + b, 0), table: { rows, colW, rowH, border: { color: tblPr && firstRow ? '#ffffff' : '#000000', w: 1 } } };
+        return { id: OL.uid('e'), type: 'table', x: xf.x, y: xf.y, w: xf.w || colW.reduce((a, b) => a + b, 0), h: xf.h || rowH.reduce((a, b) => a + b, 0), table: { rows, colW, rowH, border } };
       };
 
       // build slide
@@ -623,6 +699,116 @@
     });
     return out;
   }
+  // chart element → native pptx chart (PptxGenJS); unsupported kinds become a picture
+  async function addChartTo(pptx, slide, el, pos, defFont) {
+    const sp = el.chart, CX = OL.chartx;
+    const T = { bar: pptx.ChartType.bar, line: pptx.ChartType.line, area: pptx.ChartType.area, pie: pptx.ChartType.pie, doughnut: pptx.ChartType.doughnut, scatter: pptx.ChartType.scatter, radar: pptx.ChartType.radar };
+    const plots = (sp.plots || []).filter((p) => p.series && p.series.length);
+    const picture = async () => { const bytes = await CX.toPng(sp, el.w, el.h, 2); slide.addImage(Object.assign({ data: OL.bytesToDataURL(bytes, 'image/png') }, pos)); };
+    if (!plots.length || plots.some((p) => !T[p.kind]) || (plots.length > 1 && plots.some((p) => p.kind === 'pie' || p.kind === 'doughnut' || p.kind === 'scatter' || p.kind === 'radar'))) return picture();
+    const hex = (c) => String(c || '#000000').replace('#', '').toUpperCase();
+    const base = sp.base || { size: 10, color: '#000000' };
+    const cats = (sp.cats || []).map((c) => String(c == null ? '' : c));
+    const ax = (p, kind) => p.axIds.map((id) => sp.axes[id]).filter(Boolean).find((a) => (kind === 'val' ? a.kind === 'val' : a.kind !== 'val')) || null;
+    const p0 = plots[0];
+    const catAx = p0.kind === 'scatter' ? p0.axIds.map((id) => sp.axes[id]).find((a) => a && /[bt]/.test(a.pos)) : ax(p0, 'cat');
+    const valAx = p0.kind === 'scatter' ? p0.axIds.map((id) => sp.axes[id]).find((a) => a && !/[bt]/.test(a.pos)) : ax(p0, 'val');
+    const dataOf = (p) => p.kind === 'scatter'
+      ? [{ name: 'X', values: (p.series[0].xs || []).map((v) => (v == null ? null : v)) }].concat(p.series.map((s) => ({ name: s.name, values: s.values.map((v) => (v == null ? null : v)) })))
+      : p.series.map((s) => ({ name: s.name, labels: cats, values: cats.map((_, i) => (s.values[i] == null ? null : s.values[i])) }));
+    const SYM = { circle: 'circle', square: 'square', diamond: 'diamond', triangle: 'triangle', dash: 'dash', dot: 'dot' };
+    const POS = { outEnd: 'outEnd', inEnd: 'inEnd', ctr: 'ctr', inBase: 'inBase', t: 't', b: 'b', l: 'l', r: 'r', bestFit: 'bestFit' };
+    const plotOpts = (p) => {
+      const o = { chartColors: CX.colorsFor(sp, p).map(hex) };
+      const s0 = p.series[0];
+      if (s0.fmt) o.valLabelFormatCode = s0.fmt;
+      if (p.kind === 'bar') Object.assign(o, { barDir: p.dir === 'bar' ? 'bar' : 'col', barGrouping: /stacked/i.test(p.grouping) ? p.grouping : 'clustered', barGapWidthPct: Math.round(p.gap == null ? 150 : p.gap), barOverlapPct: Math.round(p.overlap || 0) });
+      if (p.kind === 'area' && /stacked/i.test(p.grouping)) o.barGrouping = 'stacked';
+      if (p.kind === 'line' || p.kind === 'scatter' || p.kind === 'radar') {
+        const mk = s0.marker && s0.marker.symbol;
+        o.lineDataSymbol = (p.kind === 'line' && p.marker === false && (!mk || mk === 'auto')) || mk === 'none' || (p.kind === 'scatter' && /^(line|smooth)$/.test(p.style || '') && !mk) ? 'none' : SYM[mk] || 'circle';
+        o.lineDataSymbolSize = Math.round((s0.marker && s0.marker.size) || 6);
+        o.lineSize = s0.line === null || (p.kind === 'scatter' && p.style === 'marker') ? 0 : s0.line && s0.line.w ? Math.max(0.5, Math.round(s0.line.w * 0.75 * 4) / 4) : 2.25;
+        if (s0.smooth || /smooth/i.test(p.style || '')) o.lineSmooth = true;
+        if (p.kind === 'radar') o.radarStyle = p.style === 'filled' ? 'filled' : p.style === 'marker' ? 'marker' : 'standard';
+      }
+      if (p.kind === 'pie' || p.kind === 'doughnut') { o.firstSliceAng = Math.round(p.first || 0); if (p.kind === 'doughnut') o.holeSize = Math.round(p.hole || 50); }
+      const lb = p.series.map((s) => s.labels).find(Boolean);
+      if (!lb) Object.assign(o, { showValue: false, showPercent: false, showLabel: false, showSerName: false });
+      if (lb) {
+        Object.assign(o, { showValue: !!lb.showVal, showPercent: !!lb.showPercent, showLabel: !!lb.showCatName, showSerName: !!lb.showSerName });
+        if (lb.pos && POS[lb.pos]) o.dataLabelPosition = POS[lb.pos];
+        if (lb.text) { o.dataLabelFontSize = Math.round(lb.text.size || base.size); if (lb.text.color) o.dataLabelColor = hex(lb.text.color); if (lb.text.b) o.dataLabelFontBold = true; }
+        if (lb.fmt) o.dataLabelFormatCode = lb.fmt;
+        else if (lb.showPercent && !lb.showVal) o.dataLabelFormatCode = '0%';
+        else if (s0.fmt) o.dataLabelFormatCode = s0.fmt;
+      }
+      return o;
+    };
+    const valOpts = (a, p) => {
+      const o = {};
+      if (!a) return o;
+      const sf = p && p.series[0] && p.series[0].fmt;
+      if (a.del) o.valAxisHidden = true;
+      const t = a.text || base;
+      o.valAxisLabelFontSize = Math.round(t.size || base.size); o.valAxisLabelColor = hex(t.color || base.color); o.valAxisLabelFontFace = t.font || base.font || defFont;
+      if (a.min != null) o.valAxisMinVal = a.min;
+      if (a.max != null) o.valAxisMaxVal = a.max;
+      if (a.major != null) o.valAxisMajorUnit = a.major;
+      if (a.fmt && !/^general$/i.test(a.fmt) && !a.linked) o.valAxisLabelFormatCode = a.fmt;
+      else if (sf && !/^general$/i.test(sf)) o.valAxisLabelFormatCode = sf;
+      else if (p && /percentStacked/i.test(p.grouping || '')) o.valAxisLabelFormatCode = '0%';
+      if (a.unit) o.valAxisDisplayUnit = { 100: 'hundreds', 1000: 'thousands', 10000: 'tenThousands', 100000: 'hundredThousands', 1000000: 'millions', 10000000: 'tenMillions', 100000000: 'hundredMillions', 1000000000: 'billions' }[a.unit];
+      if (a.reverse) o.valAxisOrientation = 'maxMin';
+      o.valAxisLineShow = !!a.line;
+      if (a.line && a.line.color) o.valAxisLineColor = hex(a.line.color);
+      o.valGridLine = a.grid ? { color: hex(a.grid.color), size: Math.max(0.25, (a.grid.w || 1) * 0.75), style: 'solid' } : { style: 'none' };
+      if (a.title && a.title.text) Object.assign(o, { showValAxisTitle: true, valAxisTitle: a.title.text, valAxisTitleFontSize: Math.round(a.title.size || base.size), valAxisTitleColor: hex(a.title.color || base.color) });
+      return o;
+    };
+    const catOpts = (a) => {
+      const o = {};
+      if (!a) return o;
+      if (a.del) o.catAxisHidden = true;
+      const t = a.text || base;
+      o.catAxisLabelFontSize = Math.round(t.size || base.size); o.catAxisLabelColor = hex(t.color || base.color); o.catAxisLabelFontFace = t.font || base.font || defFont;
+      if (t.rot) o.catAxisLabelRotate = Math.round(t.rot);
+      if (a.reverse) o.catAxisOrientation = 'maxMin';
+      o.catAxisLineShow = !!a.line;
+      if (a.line && a.line.color) o.catAxisLineColor = hex(a.line.color);
+      o.catGridLine = a.grid ? { color: hex(a.grid.color), size: Math.max(0.25, (a.grid.w || 1) * 0.75), style: 'solid' } : { style: 'none' };
+      if (a.title && a.title.text) Object.assign(o, { showCatAxisTitle: true, catAxisTitle: a.title.text, catAxisTitleFontSize: Math.round(a.title.size || base.size), catAxisTitleColor: hex(a.title.color || base.color) });
+      if (p0.kind === 'scatter') { if (a.min != null) o.catAxisMinVal = a.min; if (a.max != null) o.catAxisMaxVal = a.max; }
+      return o;
+    };
+    const opts = Object.assign({}, pos, { fontFace: base.font || defFont, showLegend: !!sp.legend });
+    if (sp.legend) {
+      const L = sp.legend;
+      Object.assign(opts, { legendPos: { r: 'r', l: 'l', t: 't', b: 'b', tr: 'tr' }[L.pos] || 'r', legendFontSize: Math.round((L.text && L.text.size) || base.size), legendColor: hex((L.text && L.text.color) || base.color), legendFontFace: (L.text && L.text.font) || base.font || defFont });
+    }
+    if (sp.title && sp.title.text) Object.assign(opts, { showTitle: true, title: sp.title.text, titleFontSize: Math.round(sp.title.size || base.size * 1.4), titleColor: hex(sp.title.color || base.color), titleBold: !!sp.title.b, titleFontFace: sp.title.font || base.font || defFont });
+    else opts.showTitle = false;
+    if (sp.plotLayout && sp.plotLayout.w != null && sp.plotLayout.target === 'inner') opts.layout = { x: sp.plotLayout.x, y: sp.plotLayout.y, w: sp.plotLayout.w, h: sp.plotLayout.h };
+    try {
+      if (plots.length === 1) {
+        const p = p0;
+        Object.assign(opts, plotOpts(p));
+        if (p.kind !== 'pie' && p.kind !== 'doughnut') Object.assign(opts, catOpts(catAx), valOpts(valAx, p));
+        slide.addChart(T[p.kind], dataOf(p), opts);
+      } else {
+        const v0 = valAx && valAx.id;
+        const isSec = (p) => { const a = ax(p, 'val'); return !!(a && v0 && a.id !== v0); };
+        const sec = plots.find(isSec);
+        const types = plots.map((p) => ({ type: T[p.kind], data: dataOf(p), options: Object.assign(plotOpts(p), isSec(p) ? { secondaryValAxis: true, secondaryCatAxis: true } : {}) }));
+        Object.assign(opts, catOpts(catAx), valOpts(valAx, p0));
+        if (sec) {
+          opts.valAxes = [valOpts(valAx, p0), Object.assign(valOpts(ax(sec, 'val'), sec), { valGridLine: { style: 'none' } })];
+          opts.catAxes = [catOpts(catAx), { catAxisHidden: true }];
+        }
+        slide.addChart(types, opts);
+      }
+    } catch (e) { console.warn('chart export fell back to picture', e); await picture(); }
+  }
   async function exportPptx(model) {
     await OL.need('ppt');
     const pptx = new PptxGenJS();
@@ -649,6 +835,8 @@
             const o = Object.assign({ data: OL.bytesToDataURL(im.bytes, im.mime) }, pos);
             if (el.round) o.rounding = true;
             slide.addImage(o);
+          } else if (el.type === 'chart') {
+            await addChartTo(pptx, slide, el, pos, defFont);
           } else if (el.type === 'line') {
             const ln = el.line || { color: '#000000', w: 1 };
             slide.addShape(pptx.ShapeType.line, Object.assign({}, pos, { line: { color: (ln.color || '#000000').replace('#', ''), width: Math.max(0.25, (ln.w * 72) / 96), dashType: ln.dash === 'dot' ? 'sysDot' : ln.dash === 'dash' ? 'dash' : 'solid', endArrowType: ln.tail ? 'triangle' : undefined, beginArrowType: ln.head ? 'triangle' : undefined } }));
@@ -673,7 +861,7 @@
               o.shape = pptx.ShapeType[PPTX_SHAPE[el.shape] || 'rect'] || PPTX_SHAPE[el.shape] || 'rect';
               if (el.shape === 'roundRect') o.rectRadius = inch(Math.min(el.w, el.h) * 0.16);
             }
-            if (el.fill) o.fill = { color: el.fill.replace('#', '') };
+            if (el.fill) { o.fill = { color: el.fill.replace('#', '') }; if (el.fillA != null && el.fillA < 1) o.fill.transparency = Math.round((1 - el.fillA) * 100); }
             if (el.line) o.line = { color: (el.line.color || '#000000').replace('#', ''), width: Math.max(0.25, (el.line.w * 72) / 96), dashType: el.line.dash === 'dot' ? 'sysDot' : el.line.dash === 'dash' ? 'dash' : 'solid' };
             const runs = el.empty ? [] : runsFor(paras, defFont);
             slide.addText(runs.length ? runs : '', o);

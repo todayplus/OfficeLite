@@ -89,7 +89,7 @@
     const sw = ln ? Math.max(0.5, ln.w) : 0;
     const dash = ln && ln.dash === 'dash' ? ` stroke-dasharray="${sw * 4} ${sw * 3}"` : ln && ln.dash === 'dot' ? ` stroke-dasharray="${sw} ${sw * 2}"` : '';
     const flip = el.flipH || el.flipV ? ` transform="translate(${el.flipH ? w : 0} ${el.flipV ? hh : 0}) scale(${el.flipH ? -1 : 1} ${el.flipV ? -1 : 1})"` : '';
-    return `<svg class="pe-svg" width="${w}" height="${hh}" viewBox="0 0 ${w} ${hh}" overflow="visible"><path d="${S.path(w, hh)}"${flip} fill="${el.fill || 'none'}" stroke="${ln ? ln.color : 'none'}" stroke-width="${sw}"${dash} fill-rule="evenodd"/></svg>`;
+    return `<svg class="pe-svg" width="${w}" height="${hh}" viewBox="0 0 ${w} ${hh}" overflow="visible"><path d="${S.path(w, hh)}"${flip} fill="${el.fill || 'none'}"${el.fill && el.fillA != null ? ` fill-opacity="${el.fillA}"` : ''} stroke="${ln ? ln.color : 'none'}" stroke-width="${sw}"${dash} fill-rule="evenodd"/></svg>`;
   }
   function lineSVG(el) {
     const w = Math.max(1, el.w), hh = Math.max(0, el.h);
@@ -135,6 +135,7 @@
     else if (el.type === 'line') inner += lineSVG(el);
     else if (el.type === 'image') inner += imgHTML(el, urlOf);
     else if (el.type === 'table') inner += tableHTML(el, model);
+    else if (el.type === 'chart') inner += OL.chartx ? OL.chartx.svg(el.chart, el.w, el.h) : '';
     if (el.type === 'text' || el.type === 'shape') {
       const pad = el.pad || [9.6, 4.8, 9.6, 4.8];
       const hasText = el.paras && el.paras.some((p) => p.runs.some((r) => r.t));
@@ -862,16 +863,16 @@
       this.changed();
     }
     setFill(c) {
-      const els = this.selEls().filter((e) => e.type !== 'line' && e.type !== 'image');
+      const els = this.selEls().filter((e) => e.type !== 'line' && e.type !== 'image' && e.type !== 'chart');
       if (!els.length) return OL.toast('채울 도형이나 텍스트 상자를 선택하세요.', 'warn');
       if (this.editing && this.editing.cell) { const el = this.findEl(this.editing.id); const cell = this.editing.cell; this.endEdit(); this.snap(); el.table.rows[cell.r][cell.c].fill = c === 'none' ? null : c; this.changed(); return; }
       if (this.editing) this.endEdit();
       this.snap();
-      els.forEach((el) => { if (el.type === 'table') el.table.rows.forEach((r) => r.forEach((x) => (x.fill = c === 'none' ? null : c))); else { el.fill = c === 'none' ? null : c; if (el.type === 'text' && el.fill) { el.type = 'shape'; el.shape = 'rect'; } } });
+      els.forEach((el) => { if (el.type === 'table') el.table.rows.forEach((r) => r.forEach((x) => (x.fill = c === 'none' ? null : c))); else if (el.type !== 'chart') { el.fill = c === 'none' ? null : c; delete el.fillA; if (el.type === 'text' && el.fill) { el.type = 'shape'; el.shape = 'rect'; } } });
       this.changed();
     }
     setLine(patch) {
-      const els = this.selEls().filter((e) => e.type !== 'table');
+      const els = this.selEls().filter((e) => e.type !== 'table' && e.type !== 'chart');
       if (!els.length) return OL.toast('윤곽선을 바꿀 개체를 선택하세요.', 'warn');
       if (this.editing) this.endEdit();
       this.snap();
