@@ -13,7 +13,7 @@ const crypto = require('crypto');
 
 const WEB = path.join(__dirname, '..', 'web');
 const ICON = path.join(__dirname, '..', 'build', 'icon.png');
-const OPEN_EXTS = new Set(['.docx', '.hwpx', '.xlsx', '.xlsm', '.pptx', '.csv', '.txt', '.md', '.htm', '.html']);
+const OPEN_EXTS = new Set(['.docx', '.hwpx', '.hlt', '.xlsx', '.xlsm', '.pptx', '.csv', '.txt', '.md', '.htm', '.html']);
 const MAX_FILE = 300 * 1024 * 1024;
 const HANDOVER_TIMEOUT = 20000;
 

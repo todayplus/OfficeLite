@@ -5,7 +5,7 @@
   const desk = window.olDesktop || null;
 
   const TYPES = {
-    word: { exts: ['docx', 'hwpx', 'txt', 'md', 'htm', 'html'], saveExt: 'docx', mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', desc: 'Word 문서', label: '문서' },
+    word: { exts: ['docx', 'hwpx', 'hlt', 'txt', 'md', 'htm', 'html'], saveExt: 'docx', mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', desc: 'Word 문서', label: '문서' },
     excel: { exts: ['xlsx', 'xlsm', 'csv'], saveExt: 'xlsx', mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', desc: 'Excel 통합 문서', label: '스프레드시트' },
     ppt: { exts: ['pptx'], saveExt: 'pptx', mime: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', desc: 'PowerPoint 프레젠테이션', label: '프레젠테이션' },
   };
@@ -19,6 +19,7 @@
   };
   OL.unsupportedReason = (name) => {
     const e = OL.extOf(name);
+    if (e === 'hlz' || e === 'fin') return `.${e.toUpperCase()} 파일은 제출용·보관용 파일이라 열 수 없습니다. 통합명세서작성기에서 저장한 명세서 원본(.HLT)을 열어 주세요.`;
     if (e === 'hwp') return `.hwp 파일은 바로 열 수 없습니다. 한글에서 [다른 이름으로 저장] → 파일 형식 'HWPX'로 저장하거나, 'HWP&DOC 변환기'로 .hwpx·.docx로 바꾼 뒤 열어 주세요.`;
     if (['doc', 'rtf', 'odt'].includes(e)) return `.${e} 파일은 바로 열 수 없습니다. 'HWP&DOC 변환기' 등으로 .docx로 바꾼 뒤 열어 주세요.`;
     if (['xls', 'ods'].includes(e)) return `.${e} 파일은 바로 열 수 없습니다. Excel에서 .xlsx로 저장한 뒤 열어 주세요.`;
@@ -31,7 +32,7 @@
     const acc = {};
     (types || Object.keys(TYPES)).forEach((t) => {
       TYPES[t].exts.forEach((e) => {
-        const mime = e === 'csv' ? 'text/csv' : e === 'txt' ? 'text/plain' : e === 'md' ? 'text/markdown' : e === 'htm' || e === 'html' ? 'text/html' : e === 'hwpx' ? 'application/hwp+zip' : TYPES[t].mime;
+        const mime = e === 'csv' ? 'text/csv' : e === 'txt' ? 'text/plain' : e === 'md' ? 'text/markdown' : e === 'htm' || e === 'html' ? 'text/html' : e === 'hwpx' ? 'application/hwp+zip' : e === 'hlt' ? 'application/octet-stream' : TYPES[t].mime;
         (acc[mime] = acc[mime] || []).push('.' + e);
       });
     });
