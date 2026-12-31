@@ -15,9 +15,9 @@
   const MAGIC = 'HAN Lite Document';
   const MARK = '~`!@#$%^&*()-+|=-TeCfMt\r\n';
   const MM = 96 / 25.4;
-  /* character-shape flags (from NK-Editor samples): 0x01 italic, 0x02 bold, 0x04 underline, 0x10 superscript, 0x20 subscript;
+  /* character-shape flags (checked in NK-Editor): 0x01 underline, 0x02 bold, 0x04 italic, 0x10 superscript, 0x20 subscript;
      0x10000 marks a spell-check word and is not formatting */
-  const F_I = 0x01, F_B = 0x02, F_U = 0x04, F_SUP = 0x10, F_SUB = 0x20, F_MASK = 0x37;
+  const F_U = 0x01, F_B = 0x02, F_I = 0x04, F_SUP = 0x10, F_SUB = 0x20, F_MASK = 0x37;
   // a text signature with formatting marks, built the same way when reading and when writing
   function fmtSig(pairs) {
     let out = '', cur = 0;
@@ -401,12 +401,14 @@
           const A = attrs[c.lines[0]];
           c.char = A && A.length ? A[0] : 0;
           c.shape = lineShape.length ? lineShape[c.lines[0]] : 0;
+          c.covered = !!(c.rec && c.rec[16] & 0x10); // a cell under a vertically merged cell: an empty line, kept in the row
         }
         if (it.rows.length) {
           const rn = it.rows[0].cells[0] && it.rows[0].cells[0].rec ? it.rows[0].cells[0].rec[1] : 0;
           it.rowRecs = it.rows.map((r) => { const c0 = r.cells[0]; const no = c0 && c0.rec ? c0.rec[1] : 0; return tA && tA.rows[no] ? i32s(tA.rows[no]) : null; });
           if (!rn || it.rowRecs.some((x) => !x)) tablesOK = false;
         }
+        for (const r of it.rows) { r.hidden = r.cells.filter((c) => c.covered); r.cells = r.cells.filter((c) => !c.covered); }
         it.sig = it.rows.map((r) => r.cells.map((c) => c.text).join('\t')).join('\n');
       }
     }
@@ -421,7 +423,8 @@
         const z = j + 1 < arr.length ? arr[j + 1] : it.rows.length;
         const rows = it.rows.slice(a, z), rowRecs = it.rowRecs.slice(a, z);
         const lns = [];
-        rows.forEach((r) => { r.cells.forEach((c) => lns.push(...c.lines)); if (r.end != null) lns.push(r.end); });
+        rows.forEach((r) => { r.cells.concat(r.hidden || []).forEach((c) => lns.push(...c.lines)); if (r.end != null) lns.push(r.end); });
+        lns.sort((a, b) => a - b);
         parts.push({ kind: 't', lines: lns, rows, rowRecs, sig: rows.map((r) => r.cells.map((c) => c.text).join('\t')).join('\n') });
       });
       items.splice(k, 1, ...parts);
@@ -676,16 +679,37 @@
     const tableOK = (tb) => {
       const rows = Array.from(tb.rows);
       if (!rows.length || tb.querySelector('table')) return false;
-      const width = (tr) => Array.from(tr.cells).reduce((a, td) => a + (td.colSpan || 1), 0);
-      const n = width(rows[0]);
-      return n > 0 && rows.every((tr) => width(tr) === n && Array.from(tr.cells).every((td) => (td.rowSpan || 1) === 1));
+      return !!layout(tb);
+    };
+    // place every cell on the column grid, rows below a vertically merged cell leave its columns to it
+    const layout = (tb) => {
+      const rows = Array.from(tb.rows);
+      const n = Array.from(rows[0].cells).reduce((a, td) => a + (td.colSpan || 1), 0);
+      const busy = rows.map(() => new Array(n).fill(null));
+      const out = rows.map(() => ({ cells: [], covered: [] }));
+      for (let r = 0; r < rows.length; r++) {
+        let g = 0;
+        for (const td of rows[r].cells) {
+          while (g < n && busy[r][g]) g++;
+          const span = td.colSpan || 1, rs = Math.min(td.rowSpan || 1, rows.length - r);
+          if (g + span > n) return null;
+          const ref = { td, gc: g, span, rspan: rs };
+          for (let k = 0; k < rs; k++) for (let j = 0; j < span; j++) { if (busy[r + k][g + j]) return null; busy[r + k][g + j] = ref; }
+          out[r].cells.push(ref);
+          for (let k = 1; k < rs; k++) out[r + k].covered.push({ gc: g, span, by: ref });
+          g += span;
+        }
+        if (busy[r].some((x) => !x)) return null;
+      }
+      return out;
     };
     const cellParas = (td) => {
       const out = [];
       const blocks = Array.from(td.children).filter((c) => /^(P|DIV|H[1-6]|LI|PRE|BLOCKQUOTE)$/.test(c.tagName));
       if (blocks.length && blocks.length === td.children.length) blocks.forEach((bk) => out.push(...para(bk)));
       else out.push(...para(td));
-      return out.filter((r, i, a) => r.length || a.length === 1);
+      while (out.length > 1 && !out[out.length - 1].length) out.pop();
+      return out;
     };
     const cellAlign = (td) => {
       const p = td.querySelector('p,div,h1,h2,h3,h4,h5,h6') || td;
@@ -700,10 +724,16 @@
           const parts = para(n);
           parts.forEach((runs, i) => items.push({ kind: 'p', runs, src: i === 0 && parts.length === 1 ? n.getAttribute('data-hlt-p') : null }));
         } else if (t === 'TABLE' && tableOK(n)) {
-          const rows = Array.from(n.rows).map((tr) => Array.from(tr.cells).map((td) => ({ paras: cellParas(td), align: cellAlign(td), span: td.colSpan || 1, px: /(px|%)$/.test(td.style.width || '') ? parseFloat(td.style.width) || 0 : 0 })));
+          const lay = layout(n);
+          const rows = lay.map((r) => {
+            const cells = r.cells.map((c) => { const td = c.td; c.cell = { paras: cellParas(td), align: cellAlign(td), span: c.span, rspan: c.rspan, gc: c.gc, px: /(px|%)$/.test(td.style.width || '') ? parseFloat(td.style.width) || 0 : 0 }; return c.cell; });
+            cells.covered = r.covered;
+            return cells;
+          });
+          rows.forEach((cells) => { cells.covered = cells.covered.map((cv) => ({ gc: cv.gc, span: cv.span, by: cv.by.cell })); });
           items.push({ kind: 't', rows, src: n.getAttribute('data-hlt-t') });
         } else if (t === 'TABLE') {
-          warn.add('세로로 병합된 칸이 있거나 줄마다 칸 수가 다른 표(칸을 띄어 쓴 글로 바뀜)');
+          warn.add('칸 배치가 맞지 않는 표(칸을 띄어 쓴 글로 바뀜)');
           n.querySelectorAll('tr').forEach((tr) => {
             const runs = [];
             Array.from(tr.children).forEach((td, i) => { if (i) runs.push({ text: '  ', f: {} }); para(td).forEach((rs, j) => { if (j) runs.push({ text: ' ', f: {} }); runs.push(...rs); }); });
@@ -854,34 +884,57 @@
         const oRow = orig && orig.rows[ri] && orig.rows[ri].cells.length === row.length ? orig.rows[ri] : null;
         const rowNo = rowRecs.length + 1;
         const firstCell = cellRecs.length + 1;
-        let gc = 0;
-        row.forEach((cell, ci) => {
-          const x = grid[gc], w = grid[Math.min(gc + cell.span, grid.length - 1)] - x;
-          gc += cell.span;
-          let oc = oRow ? oRow.cells[ci] : null;
-          if (oc && oc.rec && origGrid && spanIn(origGrid, oc.rec[4], oc.rec[5]) !== cell.span) oc = null;
+        // the row's cells in column order: its own cells and the empty cells under vertically merged cells above
+        const entries = row.map((cell, ci) => ({ cell, ci, gc: cell.gc })).concat((row.covered || []).map((cv) => ({ cover: cv, gc: cv.gc }))).sort((a, b) => a.gc - b.gc);
+        entries.forEach((en, ei) => {
+          const span = en.cell ? en.cell.span : en.cover.span;
+          const x = grid[en.gc], w = grid[Math.min(en.gc + span, grid.length - 1)] - x;
           const cellNo = cellRecs.length + 1;
           const startLine = outLines.length;
-          const fsig = cell.paras.map(runsFsig).join('\n');
-          if (oc && oc.fsig === fsig && !cell.paras.some((rs) => rs.some((r) => r.img))) {
-            if (oc.lines[0] !== startLine) same = false;
-            oc.lines.forEach((li) => outLines.push({ bytes: src.lines[li], attrRec: src.attrRaw[li], shape: src.lineShape[li], ident: false, cell: cellNo, origCell: src.lineCell[li] }));
+          let rec;
+          if (en.cover) {
+            // NK-Editor keeps an empty cell (flag 0x10) under a vertically merged cell
+            const oh = oRow && oRow.hidden ? oRow.hidden.find((hc) => hc.rec && Math.abs(hc.rec[4] - x) <= 2) : null;
+            if (oh && oh.lines.length === 1 && oh.text === '') {
+              if (oh.lines[0] !== startLine) same = false;
+              const li = oh.lines[0];
+              outLines.push({ bytes: src.lines[li], attrRec: src.attrRaw[li], shape: src.lineShape[li], ident: false, cell: cellNo, origCell: src.lineCell[li] });
+              rec = oh.rec.slice();
+            } else {
+              same = false;
+              const by = en.cover.by;
+              outLines.push({ bytes: Uint8Array.of(0x13), attrRec: null, attrs: [by._chr != null ? by._chr : cellCharId()], shape: by._shape != null ? by._shape : rowShape, ident: false, cell: cellNo });
+              rec = CELL_T.slice(); rec[12] = 0; rec[16] = 0x10; rec[17] = 1; rec[18] = span > 1 ? span : 0;
+            }
           } else {
-            same = false;
+            const cell = en.cell;
+            let oc = oRow ? oRow.cells[en.ci] : null;
+            if (oc && oc.rec && origGrid && spanIn(origGrid, oc.rec[4], oc.rec[5]) !== cell.span) oc = null;
+            const fsig = cell.paras.map(runsFsig).join('\n');
             const chr = oc ? oc.char : cellCharId();
             const shape = oc ? oc.shape : cell.align === 'center' ? centerShape : rowShape;
-            const nonEmpty = cell.paras.filter((rs) => runsText(rs).trim());
-            if (nonEmpty.length > 1) warn.add('표 칸 안의 여러 줄(한 줄로 이어 저장)');
-            const bytes = [], at = [];
-            cell.paras.forEach((rs, j) => { const e = encRuns(rs, chr); if (j && e.bytes.length && bytes.length) { bytes.push(0x20); at.push(chr); } bytes.push(...e.bytes); at.push(...e.attrs); });
-            bytes.push(0x13); at.push(chr);
-            const cap = Math.max(4, Math.floor(w / 100) - 2);
-            wrap(bytes, at, cap, cap).forEach((pt) => outLines.push({ bytes: Uint8Array.from(pt.bytes), attrRec: null, attrs: pt.attrs, shape, ident: false, cell: cellNo }));
+            cell._chr = chr; cell._shape = shape;
+            if (oc && oc.fsig === fsig && !cell.paras.some((rs) => rs.some((r) => r.img))) {
+              if (oc.lines[0] !== startLine) same = false;
+              oc.lines.forEach((li) => outLines.push({ bytes: src.lines[li], attrRec: src.attrRaw[li], shape: src.lineShape[li], ident: false, cell: cellNo, origCell: src.lineCell[li] }));
+            } else {
+              same = false;
+              // each paragraph in a cell ends with 0x15, the last one with 0x13
+              const cap = Math.max(4, Math.floor(w / 100) - 2);
+              const paras = cell.paras.length ? cell.paras : [[]];
+              paras.forEach((rs, j) => {
+                const e = encRuns(rs, chr);
+                const pb = e.bytes.concat([j < paras.length - 1 ? 0x15 : 0x13]), pa = e.attrs.concat([chr]);
+                wrap(pb, pa, cap, cap).forEach((pt) => outLines.push({ bytes: Uint8Array.from(pt.bytes), attrRec: null, attrs: pt.attrs, shape, ident: false, cell: cellNo }));
+              });
+            }
+            rec = oc && oc.rec ? oc.rec.slice() : CELL_T.slice();
+            rec[16] &= ~0x10;
+            rec[17] = cell.rspan || 1;
+            if (cell.span > 1) rec[18] = cell.span; else if (rec[18] > 1) rec[18] = 1;
           }
-          const rec = oc && oc.rec ? oc.rec.slice() : CELL_T.slice();
-          rec[0] = 1; rec[1] = rowNo; rec[2] = ci < row.length - 1 ? cellNo + 1 : -1; rec[3] = ci > 0 ? cellNo - 1 : -1;
+          rec[0] = 1; rec[1] = rowNo; rec[2] = ei < entries.length - 1 ? cellNo + 1 : -1; rec[3] = ei > 0 ? cellNo - 1 : -1;
           rec[4] = x; rec[5] = w; rec[13] = startLine; rec[14] = outLines.length - 1;
-          if (cell.span > 1) rec[18] = cell.span; else if (rec[18] > 1) rec[18] = 1;
           cellRecs.push(rec);
         });
         const lastCell = cellRecs.length;
