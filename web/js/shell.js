@@ -418,7 +418,7 @@
         try {
           await tab.editor.load(f.data, f.name);
           tab.dirty = false;
-          if (!native) { tab.dirty = false; OL.toast(`${ext.toUpperCase()} 파일을 열었습니다. 저장하면 .${TYPE_INFO[type].ext} 형식으로 저장됩니다.`, { ms: 4500 }); }
+          if (!native) { tab.dirty = false; OL.toast(ext === 'hlt' && tab.editor.hltSrc ? 'HLT 파일을 열었습니다. 저장하면 원본은 그대로 두고 새 .HLT 파일로 저장합니다. [다른 이름으로]에서 .docx·.hwpx·PDF로도 저장할 수 있습니다.' : `${ext.toUpperCase()} 파일을 열었습니다. 저장하면 .${TYPE_INFO[type].ext} 형식으로 저장됩니다.`, { ms: 5500 }); }
           if (tab.editor.importWarn) OL.toast(tab.editor.importWarn, { type: 'warn', ms: 9000 });
           if (native || f.ref) { tab.fileName = f.name; await this.addRecent(Object.assign({}, tab, { ref: f.ref })); }
           last = tab;
@@ -498,12 +498,17 @@
       OL.ui.renderRibbon(this.ribbonEl, def, tab.ribbonCtx);
     },
     /** 저장 형식: 문서는 파일 이름이 .hwpx면 한글 문서, 아니면 .docx */
-    nativeExt(tab) { return tab.type === 'word' && OL.extOf(tab.fileName || '') === 'hwpx' ? 'hwpx' : TYPE_INFO[tab.type].ext; },
+    nativeExt(tab) {
+      if (tab.type === 'word' && tab.editor && tab.editor.hltSrc && (!tab.fileName || OL.extOf(tab.fileName) === 'hlt')) return 'hlt';
+      return tab.type === 'word' && OL.extOf(tab.fileName || '') === 'hwpx' ? 'hwpx' : TYPE_INFO[tab.type].ext;
+    },
     isNativeExt(type, ext) { return ext === TYPE_INFO[type].ext || (type === 'word' && ext === 'hwpx'); },
     saveAsMenu(tab) {
       if (tab.type === 'word') {
         const cur = this.nativeExt(tab);
-        return [{ label: 'Word 문서 (.docx)', value: 'docx', icon: cur === 'docx' ? 'save' : undefined }, { label: '한글 문서 (.hwpx)', value: 'hwpx', icon: cur === 'hwpx' ? 'save' : undefined }, { label: '텍스트 (.txt)', value: 'txt' }, { label: '웹 페이지 (.html)', value: 'html' }, { label: 'PDF (.pdf)', value: 'pdf', icon: 'pdf' }];
+        const m = [{ label: 'Word 문서 (.docx)', value: 'docx', icon: cur === 'docx' ? 'save' : undefined }, { label: '한글 문서 (.hwpx)', value: 'hwpx', icon: cur === 'hwpx' ? 'save' : undefined }, { label: '텍스트 (.txt)', value: 'txt' }, { label: '웹 페이지 (.html)', value: 'html' }, { label: 'PDF (.pdf)', value: 'pdf', icon: 'pdf' }];
+        if (tab.editor && tab.editor.hltSrc) m.splice(2, 0, { label: '지식재산처 전자문서 (.HLT)', value: 'hlt', icon: cur === 'hlt' ? 'save' : undefined });
+        return m;
       }
       const base = [{ label: `${TYPE_INFO[tab.type].label} (.${TYPE_INFO[tab.type].ext})`, value: 'native', icon: 'save' }];
       if (tab.type === 'excel') base.push({ label: 'CSV UTF-8 (.csv) — 현재 시트', value: 'csv' });
@@ -539,7 +544,12 @@
       if (ed.editing && ed.commitEdit) ed.commitEdit();
       const ext = fmt || this.nativeExt(tab);
       if (ext !== this.nativeExt(tab)) saveAs = true;
-      const desc = ext === 'hwpx' ? '한글 문서' : OL.FILE_TYPES[tab.type].desc;
+      const desc = ext === 'hwpx' ? '한글 문서' : ext === 'hlt' ? '지식재산처 전자문서' : OL.FILE_TYPES[tab.type].desc;
+      if (ext === 'hlt' && !tab._hltOK) {
+        const ok = await OL.confirm('.HLT로 저장합니다. 원본 HLT 파일은 바꾸지 않고 새 파일로 저장합니다. HLT는 공개 사양이 없는 형식이라, 저장한 파일은 반드시 통합명세서작성기(NK-Editor)에서 열어 내용과 그림을 확인하고 [XML 변환]이 되는지 본 뒤 출원·보정에 쓰세요.', { ok: 'HLT로 저장' });
+        if (!ok) return false;
+        tab._hltOK = true;
+      }
       const done = this.busy('저장하는 중…');
       try {
         const blob = await ed.toBlob(ext);
@@ -547,7 +557,7 @@
           await OL.fileio.writeRef(tab.ref, blob);
           OL.toast(`'${tab.fileName || tab.title}' 저장됨`, { type: 'ok', ms: 1600 });
         } else {
-          const name = (tab.fileName && OL.extOf(tab.fileName) === ext ? OL.baseName(tab.fileName) : tab.title) + '.' + ext;
+          const name = (ext === 'hlt' && !tab.ref ? tab.title + '_수정' : tab.fileName && OL.extOf(tab.fileName) === ext ? OL.baseName(tab.fileName) : tab.title) + '.' + (ext === 'hlt' ? 'HLT' : ext);
           const r = await OL.fileio.saveAs(blob, name, ext, desc);
           if (!r) return false;
           if (r.ref) { tab.ref = r.ref; tab.fileName = r.name; tab.title = OL.baseName(r.name); }
@@ -556,6 +566,8 @@
         }
         tab.dirty = false;
         tab.autosaved = null;
+        if (ext === 'hlt' && ed.lastSaveWarn && ed.lastSaveWarn.length) OL.toast('HLT 저장 참고: ' + ed.lastSaveWarn.join(' / '), { type: 'warn', ms: 10000 });
+        ed.lastSaveWarn = null;
         OL.db.del('recovery', tab.id);
         await this.addRecent(tab);
         this.renderTabs();
@@ -666,7 +678,7 @@
     },
     scheduleAutosave(tab) {
       if (!OL.settings.get('autosaveFile', false)) return;
-      if (!tab.ref || !OL.fileio.canWrite(tab.ref) || tab.type === 'compare') return;
+      if (!tab.ref || !OL.fileio.canWrite(tab.ref) || tab.type === 'compare' || this.nativeExt(tab) === 'hlt') return;
       clearTimeout(tab._as);
       tab._as = setTimeout(async () => {
         if (!tab.dirty || !this.tabs.includes(tab)) return;
@@ -909,7 +921,7 @@
     },
     shortcuts() {
       const rows = [['공통', 'Ctrl+N 새로 만들기 · Ctrl+O 열기 · Ctrl+S 저장 · Ctrl+Shift+S 다른 이름으로 · Ctrl+P 인쇄 미리보기 · Ctrl+W 탭 닫기 · Ctrl+Tab 다음 탭 · Ctrl+F 찾기 · Ctrl+H 바꾸기 · Ctrl+Z/Y 실행 취소/다시 실행 · Ctrl+휠 확대/축소'],
-        ['문서', 'Ctrl+B/I/U 굵게/기울임/밑줄 · Ctrl+L/E/R/J 정렬 · Ctrl+Alt+1~3 제목 1~3 · Ctrl+Enter 페이지 나누기 · Ctrl+K 링크 · Ctrl+]/[ 글자 크기 · Tab 표 다음 칸/목록 수준'],
+        ['문서', 'Ctrl+B/I/U 굵게/기울임/밑줄 · Ctrl+L/E/R/J 정렬 · Ctrl+Alt+1~3 제목 1~3 · Ctrl+Enter 페이지 나누기 · Ctrl+K 링크 · Ctrl+]/[ 글자 크기 · Ctrl+Shift+= 위 첨자 · Ctrl+= 아래 첨자 · Ctrl+F10 특수 문자 · Tab 표 다음 칸/목록 수준'],
         ['스프레드시트', 'F2 셀 편집 · Alt+Enter 셀 안 줄 바꿈 · Ctrl+Enter 선택 영역에 같은 값 · F4 절대/상대 참조 · Alt+= 자동 합계 · Ctrl+; 오늘 날짜 · Ctrl+D/R 아래/오른쪽 채우기 · Ctrl+1 셀 서식 · Ctrl+Shift+L 필터 · Ctrl+방향키 데이터 끝으로 · Shift+F11 새 시트'],
         ['프레젠테이션', 'F5 처음부터 쇼 · Shift+F5 현재부터 · Ctrl+M 새 슬라이드 · Ctrl+D 복제 · 방향키 이동(Shift 크게) · Enter/F2 텍스트 편집 · Esc 편집 끝내기 · Tab 목록 수준']];
       OL.modal({ title: '단축키', width: 640, body: h('table', { class: 'kv keys' }, rows.map(([k, v]) => h('tr', null, h('th', { text: k }), h('td', { text: v })))), buttons: [{ label: '닫기', value: true, primary: true }] });

@@ -184,22 +184,34 @@
   /* ---------- parse ---------- */
   function parseObjects(b, pos, warn) {
     const objs = [];
-    if (b[pos] !== 0xbf) return { objs, ok: false };
+    if (b[pos] !== 0xbf) return { objs, ok: false, end: pos };
     const count = u32(b, pos + 1);
     pos += 5;
     for (let i = 0; i < count && pos < b.length; i++) {
       const t = u32(b, pos);
       if (t === 0x80) {
         const size = u32(b, pos + 0x17c);
-        if (pos + 0x180 + size > b.length) { warn.add('일부 그림'); break; }
-        objs.push({ kind: 'pic', w: u32(b, pos + 0x30), h: u32(b, pos + 0x34), path: cstr(b, pos + 0x68, 260), data: b.subarray(pos + 0x180, pos + 0x180 + size) });
+        if (pos + 0x180 + size > b.length) { warn.add('일부 그림'); return { objs, ok: false, end: pos }; }
+        objs.push({ kind: 'pic', w: u32(b, pos + 0x30), h: u32(b, pos + 0x34), path: cstr(b, pos + 0x68, 260), data: b.subarray(pos + 0x180, pos + 0x180 + size), raw: b.subarray(pos, pos + 0x180 + size) });
         pos += 0x180 + size;
       } else {
-        objs.push({ kind: 'char', flags: t, font: cstr(b, pos + 8, 32), size: u32(b, pos + 0x28) });
+        objs.push({ kind: 'char', flags: t, font: cstr(b, pos + 8, 32), size: u32(b, pos + 0x28), raw: b.subarray(pos, pos + 0x64) });
         pos += 0x64;
       }
     }
     return { objs, ok: true, end: pos };
+  }
+  // a per-line table: 0xBF then n records of `size` bytes whose first u32 is small, followed by another 0xBF
+  function findLineTable(b, from, n, size, check) {
+    for (let p = from; p < b.length; p++) {
+      if (b[p] !== 0xbf) continue;
+      const e = p + 1 + n * size;
+      if (e > b.length || (e < b.length && b[e] !== 0xbf)) continue;
+      let ok = true;
+      for (let k = 0; k < n && ok; k++) ok = check(b, p + 1 + k * size);
+      if (ok) return p;
+    }
+    return -1;
   }
 
   async function read(data, o) {
@@ -216,72 +228,95 @@
     tpos = tpos < 0 ? 0 : tpos + 4;
     while (tpos < mpos && body[tpos] === 0) tpos++;
     const text = body.subarray(tpos, mpos);
-    // lines
+    // lines (each ends with CR LF)
     const lines = [];
-    for (let s = 0, i = 0; i <= text.length; i++) {
-      if (i === text.length || (text[i] === 0x0d && text[i + 1] === 0x0a)) { lines.push(text.subarray(s, i)); s = i + 2; i++; }
+    for (let s = 0, i = 0; i < text.length; i++) {
+      if (text[i] === 0x0d && text[i + 1] === 0x0a) { lines.push(text.subarray(s, i)); s = i + 2; i++; }
+      else if (i === text.length - 1) lines.push(text.subarray(s, i + 1));
     }
+    const nL = lines.length;
     // per-line object numbers
     let pos = mpos + MARK.length;
-    const attrs = [];
+    const attrs = [], attrRaw = [];
     let attrOK = true;
-    for (let li = 0; li < lines.length; li++) {
-      if (pos + 4 > body.length || body[pos] === 0xbf) break;
+    for (let li = 0; li < nL; li++) {
+      if (pos + 4 > body.length) { attrOK = false; break; }
       const n = u32(body, pos);
       if (n > 100000 || pos + 4 + n * 4 > body.length) { attrOK = false; break; }
       const a = new Uint32Array(n);
       for (let k = 0; k < n; k++) a[k] = u32(body, pos + 4 + k * 4);
       attrs.push(a);
+      attrRaw.push(body.subarray(pos, pos + 4 + n * 4));
       pos += 4 + n * 4;
     }
-    let objs = [];
+    let objs = [], objEnd = -1;
     if (attrOK) {
-      // skip padding up to the object section marker
       let q = pos; while (q < body.length && body[q] !== 0xbf && q - pos < 64) q++;
       const r = parseObjects(body, q, warn);
       objs = r.objs;
+      if (r.ok) objEnd = r.end;
     } else warn.add('글자 모양');
-    // build paragraphs
-    const paras = [];
-    let cur = { runs: [], pageBreak: false };
-    let pendingBreak = false;
-    for (let li = 0; li < lines.length; li++) {
-      const L = lines[li], A = attrs[li];
-      const perByte = A && A.length === L.length;
-      const lineObj = A && !perByte && A.length ? A[0] : 0;
-      let endPara = false;
-      for (let i = 0; i < L.length;) {
-        const c = L[i];
-        const id = perByte ? A[i] : lineObj;
-        if (c === 0x15) { endPara = true; i++; continue; }
-        if (c === 0x0c) { pendingBreak = true; i++; continue; }
-        if (c < 0x20 && c !== 0x09) { i++; continue; }
-        const ob = objs[id];
-        if (ob && ob.kind === 'pic') {
-          const last = cur.runs[cur.runs.length - 1];
-          if (!(last && last.pic === id)) cur.runs.push({ pic: id });
-          i += c >= 0x81 && i + 1 < L.length ? 2 : 1;
-          continue;
+    // per-line paragraph shapes (12 bytes) and per-line identifier numbers (8 bytes)
+    let shapeAt = -1, idAt = -1, pshapes = [];
+    if (objEnd > 0 && body[objEnd] === 0xbf) {
+      const e = objEnd + 1 + nL * 12;
+      if (e < body.length && body[e] === 0xbf) shapeAt = objEnd;
+    }
+    const lineShape = [];
+    if (shapeAt > 0) {
+      for (let k = 0; k < nL; k++) lineShape.push(u32(body, shapeAt + 1 + k * 12));
+      // paragraph shape list: 0xBF, count, count × 72 bytes
+      const ps = shapeAt + 1 + nL * 12;
+      const cnt = u32(body, ps + 1);
+      if (cnt > 0 && cnt < 200) for (let k = 0; k < cnt; k++) { const q = ps + 5 + k * 72; pshapes.push({ indent: u32(body, q + 8), flags: u32(body, q + 12), spacing: u32(body, q + 40) }); }
+      idAt = findLineTable(body, ps, nL, 8, (bb, q) => u32(bb, q) === 0 && u32(bb, q + 4) < 100000);
+    }
+    const lineId = [];
+    if (idAt > 0) for (let k = 0; k < nL; k++) lineId.push(u32(body, idAt + 1 + k * 8));
+    // build items: paragraphs (lines up to one ending with 0x15) and page-break lines
+    const items = [];
+    let curLines = [];
+    for (let li = 0; li < nL; li++) {
+      const L = lines[li];
+      if (L.length === 1 && L[0] === 0x0c) { if (curLines.length) { items.push({ kind: 'p', lines: curLines }); curLines = []; } items.push({ kind: 'pb', lines: [li] }); continue; }
+      curLines.push(li);
+      if (L[L.length - 1] === 0x15) { items.push({ kind: 'p', lines: curLines }); curLines = []; }
+    }
+    if (curLines.length) items.push({ kind: 'p', lines: curLines });
+    // decode each paragraph into runs
+    for (const it of items) {
+      if (it.kind !== 'p') continue;
+      const runs = [];
+      for (const li of it.lines) {
+        const L = lines[li], A = attrs[li];
+        const perByte = A && A.length === L.length;
+        const lineObj = A && !perByte && A.length ? A[0] : 0;
+        for (let i = 0; i < L.length;) {
+          const c = L[i];
+          const id = perByte ? A[i] : lineObj;
+          if (c === 0x15 || c === 0x0c || (c < 0x20 && c !== 0x09)) { i++; continue; }
+          const ob = objs[id];
+          if (ob && ob.kind === 'pic') {
+            const last = runs[runs.length - 1];
+            if (!(last && last.pic === id)) runs.push({ pic: id });
+            i += c >= 0x81 && i + 1 < L.length ? 2 : 1;
+            continue;
+          }
+          const w = c >= 0x81 && i + 1 < L.length ? 2 : 1;
+          const sym = !!(ob && ob.kind === 'char' && /symbol/i.test(ob.font));
+          const last = runs[runs.length - 1];
+          if (last && last.bytes && last.sym === sym) last.bytes.push(...L.subarray(i, i + w));
+          else runs.push({ bytes: Array.from(L.subarray(i, i + w)), sym });
+          i += w;
         }
-        const w = c >= 0x81 && i + 1 < L.length ? 2 : 1;
-        const sym = ob && ob.kind === 'char' && /symbol/i.test(ob.font);
-        const last = cur.runs[cur.runs.length - 1];
-        if (last && last.bytes && last.sym === sym) last.bytes.push(...L.subarray(i, i + w));
-        else cur.runs.push({ bytes: Array.from(L.subarray(i, i + w)), sym });
-        i += w;
       }
-      if (endPara || li === lines.length - 1) {
-        if (cur.runs.length || endPara) {
-          if (pendingBreak && paras.length) cur.pageBreak = true;
-          pendingBreak = false;
-          paras.push(cur);
-        }
-        cur = { runs: [], pageBreak: false };
-      }
+      it.runs = runs;
+      it.shape = lineShape.length ? lineShape[it.lines[0]] : 5;
+      it.sig = runs.map((r) => (r.pic != null ? '\uFFFC' + r.pic : r.sym ? symbolText(r.bytes) : cp949(Uint8Array.from(r.bytes)))).join('');
     }
     // images → PNG
     const urls = {};
-    for (const p of paras) for (const r of p.runs) {
+    for (const it of items) for (const r of it.runs || []) {
       if (r.pic == null || urls[r.pic] !== undefined) continue;
       const ob = objs[r.pic];
       try {
@@ -297,38 +332,373 @@
         warn.add('일부 그림(지원하지 않는 그림 형식)');
       }
     }
-    // HTML
+    // HTML (paragraphs keep a link to their source so unchanged ones are written back byte for byte)
     let html = '';
     let title = '';
-    for (let pi = 0; pi < paras.length; pi++) {
-      const p = paras[pi];
+    let prevSig = '';
+    items.forEach((it, k) => {
+      if (it.kind === 'pb') { html += `<div class="ol-pagebreak" contenteditable="false" data-hlt-p="${k}"></div>`; return; }
       let inner = '';
-      let onlyPic = p.runs.length > 0;
-      for (const r of p.runs) {
+      let onlyPic = it.runs.length > 0;
+      for (const r of it.runs) {
         if (r.pic != null) {
           const u = urls[r.pic];
-          inner += u ? `<img src="${u.url}" style="width:${u.w}px;height:${u.h}px">` : '<span style="display:inline-block;padding:20px 30px;border:1px dashed #9aa3af;color:#9aa3af;font-size:9pt">그림</span>';
+          inner += u ? `<img src="${u.url}" data-hlt-obj="${r.pic}" style="width:${u.w}px;height:${u.h}px">` : '<span style="display:inline-block;padding:20px 30px;border:1px dashed #9aa3af;color:#9aa3af;font-size:9pt">그림</span>';
         } else {
           const t = r.sym ? symbolText(r.bytes) : cp949(Uint8Array.from(r.bytes));
           if (t.trim()) onlyPic = false;
           inner += esc(t).replace(/\t/g, '&emsp;');
         }
       }
-      if (p.pageBreak) html += '<div class="ol-pagebreak" contenteditable="false"></div>';
-      const plain = p.runs.filter((r) => r.bytes).map((r) => cp949(Uint8Array.from(r.bytes))).join('');
-      if (!title && pi > 0 && /^【발명(?:\(고안\))?의 명칭】$/.test(paras[pi - 1].runs.filter((r) => r.bytes).map((r) => cp949(Uint8Array.from(r.bytes))).join('').trim())) title = plain.trim();
-      html += `<p${onlyPic && p.runs.some((r) => r.pic != null) ? ' style="text-align:center"' : ''}>${inner || '<br>'}</p>`;
-    }
+      const ps = pshapes[it.shape] || null;
+      const st = [];
+      if (onlyPic && it.runs.some((r) => r.pic != null)) st.push('text-align:center');
+      else if (ps) {
+        if (ps.flags & 1) st.push('text-align:center');
+        else if (ps.flags & 0x800) st.push('text-align:justify');
+        if (ps.indent) st.push(`text-indent:${Math.round(ps.indent / 200 * 100) / 100}em`);
+      }
+      if (!title && /^【발명(?:\(고안\))?의 명칭】$/.test(prevSig.trim())) title = it.sig.trim();
+      prevSig = it.sig;
+      html += `<p data-hlt-p="${k}"${st.length ? ` style="${st.join(';')}"` : ''}>${inner || '<br>'}</p>`;
+    });
     if (!html) html = '<p><br></p>';
+    const src = (objEnd > 0 && shapeAt > 0 && idAt > 0) ? {
+      header: b.slice(0, 0x108), pre: body.slice(0, tpos), lines, attrRaw, lineShape, items, objs,
+      tailA: body.slice(shapeAt + 1 + nL * 12, idAt), tailB: body.slice(idAt + 1 + nL * 8),
+      treeNames: items.filter((it) => it.kind === 'p' && /^【[^】]+】$/.test(it.sig)).map((it) => it.sig),
+    } : null;
+    if (!src) warn.add('HLT 저장에 필요한 일부 구조');
     return {
-      html, title, meta, warn: Array.from(warn),
+      html, title, meta, warn: Array.from(warn), src,
       def: { font: '바탕', size: 12, lh: 1.6, after: 0 },
       // 특허법 시행규칙 명세서 서식: 상단 40mm, 좌단 25mm, 하단·우단 20mm, A4
       page: { size: 'A4', w: 210 * MM, h: 297 * MM, mt: 40 * MM, mb: 20 * MM, ml: 25 * MM, mr: 20 * MM, hd: 15 * MM, fd: 10 * MM, landscape: false },
       pageNum: { pos: 'bottom', align: 'center', fmt: 'n' },
-      stats: { lines: lines.length, paras: paras.length, objects: objs.length, pictures: Object.keys(urls).length },
+      stats: { lines: nL, paras: items.filter((x) => x.kind === 'p').length, objects: objs.length, pictures: Object.keys(urls).length },
     };
   }
 
-  OL.hlt = { read, _tiffToRGBA: tiffToRGBA };
+  /* ====================== writing ====================== */
+  // CP949 encoder (built once from the browser's decoder)
+  let ENC = null;
+  function encoder() {
+    if (ENC) return ENC;
+    ENC = new Map();
+    const d = new TextDecoder('euc-kr');
+    const pair = new Uint8Array(2);
+    for (let a = 0x81; a <= 0xfe; a++) for (let t = 0x41; t <= 0xfe; t++) {
+      pair[0] = a; pair[1] = t;
+      const c = d.decode(pair);
+      if (c.length === 1 && c !== '\uFFFD' && !ENC.has(c)) ENC.set(c, [a, t]);
+    }
+    return ENC;
+  }
+  function encChar(ch, bad) {
+    const c = ch.codePointAt(0);
+    if (c < 0x80) return [c];
+    const e = encoder().get(ch);
+    if (e) return e;
+    const alt = { '\u00a0': [0x20], '\u2002': [0x20], '\u2003': [0x20, 0x20], '\u2009': [0x20], '\u200b': [], '\u2011': [0x2d], '\u2012': [0x2d], '\u2013': [0x2d], '\u2014': [0xa1, 0xaa], '\u2212': [0xa3, 0xad], '\u2018': [0xa1, 0xae], '\u2019': [0xa1, 0xaf], '\u201c': [0xa1, 0xb0], '\u201d': [0xa1, 0xb1], '\ufeff': [] }[ch];
+    if (alt) return alt;
+    bad.add(ch);
+    return [0x3f];
+  }
+  const CRC_T = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+  function crc32(b) { let c = 0xffffffff; for (let i = 0; i < b.length; i++) c = CRC_T[(c ^ b[i]) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; }
+  async function deflateRaw(b) {
+    if (typeof CompressionStream !== 'undefined') {
+      try { return new Uint8Array(await new Response(new Blob([b]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer()); } catch (e) { /* fall back */ }
+    }
+    const z = new window.JSZip();
+    z.file('b', b, { compression: 'DEFLATE', compressionOptions: { level: 6 } });
+    const zb = new Uint8Array(await z.generateAsync({ type: 'uint8array' }));
+    const csize = u32(zb, 18), off = 30 + u16(zb, 26) + u16(zb, 28);
+    return zb.slice(off, off + csize);
+  }
+  class Buf {
+    constructor() { this.parts = []; this.len = 0; }
+    bytes(a) { const u = a instanceof Uint8Array ? a : Uint8Array.from(a); this.parts.push(u); this.len += u.length; return this; }
+    u32(v) { const u = new Uint8Array(4); new DataView(u.buffer).setUint32(0, v >>> 0, true); return this.bytes(u); }
+    out() { const o = new Uint8Array(this.len); let p = 0; for (const u of this.parts) { o.set(u, p); p += u.length; } return o; }
+  }
+  // uncompressed TIFF laid out like NK-Editor's own: 1-bit 300 dpi (WhiteIsZero) when the picture is black and white, else 24-bit RGB 96 dpi
+  function encodeTIFF(rgba, w, h) {
+    let bw = true;
+    for (let i = 0; i < rgba.length && bw; i += 4) { const r = rgba[i], g = rgba[i + 1], bl = rgba[i + 2], a = rgba[i + 3]; if (a > 16 && !((r < 40 && g < 40 && bl < 40) || (r > 215 && g > 215 && bl > 215))) bw = false; }
+    const spp = bw ? 1 : 3, bps = bw ? 1 : 8;
+    const rowBytes = bw ? Math.ceil(w / 8) : w * 3;
+    const img = new Uint8Array(rowBytes * h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const q = (y * w + x) * 4, a = rgba[q + 3] / 255;
+      const r = Math.round(rgba[q] * a + 255 * (1 - a)), g = Math.round(rgba[q + 1] * a + 255 * (1 - a)), bl = Math.round(rgba[q + 2] * a + 255 * (1 - a));
+      if (bw) { if (r + g + bl <= 382) img[y * rowBytes + (x >> 3)] |= 0x80 >> (x & 7); }
+      else { const o = y * rowBytes + x * 3; img[o] = r; img[o + 1] = g; img[o + 2] = bl; }
+    }
+    const dpi = bw ? 300 : 96;
+    const tags = [[254, 4, 1, 2], [256, 4, 1, w], [257, 4, 1, h], [258, 3, spp, bps], [259, 3, 1, 1], [262, 3, 1, bw ? 0 : 2], [266, 3, 1, 1], [273, 4, 1, 0], [274, 3, 1, 1], [277, 3, 1, spp], [278, 4, 1, h], [279, 4, 1, img.length], [282, 5, 1, 0], [283, 5, 1, 0]]
+      .concat(bw ? [] : [[284, 3, 1, 1]], [[296, 3, 1, 2], [297, 3, 2, 0]]);
+    const ifdSize = 2 + tags.length * 12 + 4;
+    const extra = 6 + 16; // bits-per-sample triplet + two rationals
+    const dataOff = 8 + ifdSize + extra;
+    const out = new Uint8Array(dataOff + img.length);
+    const dv = new DataView(out.buffer);
+    out[0] = 0x49; out[1] = 0x49; dv.setUint16(2, 42, true); dv.setUint32(4, 8, true);
+    dv.setUint16(8, tags.length, true);
+    let ex = 8 + ifdSize;
+    const bpsAt = ex, resAt = ex + 6;
+    if (!bw) { dv.setUint16(bpsAt, 8, true); dv.setUint16(bpsAt + 2, 8, true); dv.setUint16(bpsAt + 4, 8, true); }
+    dv.setUint32(resAt, dpi, true); dv.setUint32(resAt + 4, 1, true); dv.setUint32(resAt + 8, dpi, true); dv.setUint32(resAt + 12, 1, true);
+    tags.forEach(([tag, typ, cnt, val], i) => {
+      const p = 10 + i * 12;
+      dv.setUint16(p, tag, true); dv.setUint16(p + 2, typ, true); dv.setUint32(p + 4, cnt, true);
+      if (tag === 273) dv.setUint32(p + 8, dataOff, true);
+      else if (tag === 258 && cnt === 3) dv.setUint32(p + 8, bpsAt, true);
+      else if (tag === 282) dv.setUint32(p + 8, resAt, true);
+      else if (tag === 283) dv.setUint32(p + 8, resAt + 8, true);
+      else if (tag === 297) { dv.setUint16(p + 8, 0, true); dv.setUint16(p + 10, 1, true); }
+      else if (typ === 3) dv.setUint16(p + 8, val, true);
+      else dv.setUint32(p + 8, val, true);
+    });
+    out.set(img, dataOff);
+    return out;
+  }
+  async function imageToTIFF(url) {
+    const blob = await (await fetch(url)).blob();
+    const bmp = await createImageBitmap(blob);
+    const c = document.createElement('canvas'); c.width = bmp.width; c.height = bmp.height;
+    const g = c.getContext('2d'); g.drawImage(bmp, 0, 0);
+    return encodeTIFF(g.getImageData(0, 0, c.width, c.height).data, c.width, c.height);
+  }
+  function picRecord(tmpl, data, w, h, path) {
+    const rec = new Uint8Array(0x180);
+    if (tmpl) rec.set(tmpl.subarray(0, 0x180));
+    else { rec[0] = 0x80; rec[0x28] = 3; rec[0x40] = rec[0x41] = rec[0x42] = 0xff; rec[0x50] = 1; rec[0x64] = 1; }
+    const dv = new DataView(rec.buffer);
+    dv.setUint32(0x30, w, true); dv.setUint32(0x34, h, true);
+    dv.setUint32(0x16c, Math.round((h * 13) / 15), true); dv.setUint32(0x170, Math.round((w * 13) / 15), true);
+    dv.setUint32(0x17c, data.length, true);
+    if (path) { rec.fill(0, 0x68, 0x68 + 260); const pb = ascii(path); rec.set(pb.subarray(0, 259), 0x68); }
+    const out = new Uint8Array(0x180 + data.length);
+    out.set(rec); out.set(data, 0x180);
+    return out;
+  }
+
+  /* collect the editor's paragraphs as runs */
+  const TOP = new Set(['【발명의 설명】', '【발명(고안)의 설명】', '【청구범위】', '【요약서】', '【도면】']);
+  function collect(root, warn) {
+    const items = [];
+    const fmtOf = (n, base) => {
+      const f = Object.assign({}, base);
+      if (n.nodeType !== 1) return f;
+      const t = n.tagName;
+      if (t === 'B' || t === 'STRONG') f.b = 1;
+      if (t === 'I' || t === 'EM') f.i = 1;
+      if (t === 'U' || t === 'INS') f.u = 1;
+      if (t === 'SUP') f.sup = 1;
+      if (t === 'SUB') f.sub = 1;
+      const st = n.style;
+      if (st) {
+        if (st.fontWeight && (st.fontWeight === 'bold' || +st.fontWeight >= 600)) f.b = 1;
+        if (st.fontStyle === 'italic') f.i = 1;
+        if (/underline/.test(st.textDecoration || st.textDecorationLine || '')) f.u = 1;
+        if (st.verticalAlign === 'super') f.sup = 1;
+        if (st.verticalAlign === 'sub') f.sub = 1;
+      }
+      return f;
+    };
+    const para = (el) => {
+      const runs = [];
+      const walk = (n, f) => {
+        if (n.nodeType === 3) { const t = n.nodeValue.replace(/\u00a0/g, ' ').replace(/[\r\n]+/g, ''); if (t) runs.push({ text: t, f }); return; }
+        if (n.nodeType !== 1) return;
+        if (n.tagName === 'IMG') { runs.push({ img: n }); return; }
+        if (n.tagName === 'BR') { runs.push({ br: true }); return; }
+        if (n.classList && n.classList.contains('ol-pagebreak')) return;
+        const g = fmtOf(n, f);
+        n.childNodes.forEach((c) => walk(c, g));
+      };
+      el.childNodes.forEach((c) => walk(c, {}));
+      // a <br> inside a paragraph ends that paragraph (HLT has no line break inside a paragraph)
+      let cur = [];
+      const out = [];
+      runs.forEach((r) => { if (r.br) { out.push(cur); cur = []; } else cur.push(r); });
+      out.push(cur);
+      while (out.length > 1 && !out[out.length - 1].length) out.pop();
+      return out;
+    };
+    const visit = (el) => {
+      for (const n of el.children) {
+        if (n.classList.contains('ol-pagebreak')) { items.push({ kind: 'pb', src: n.getAttribute('data-hlt-p') }); continue; }
+        const t = n.tagName;
+        if (/^(P|H[1-6]|LI|PRE|BLOCKQUOTE)$/.test(t) && !n.querySelector('p,h1,h2,h3,h4,h5,h6,li,table,div.ol-pagebreak')) {
+          const parts = para(n);
+          parts.forEach((runs, i) => items.push({ kind: 'p', runs, src: i === 0 && parts.length === 1 ? n.getAttribute('data-hlt-p') : null }));
+        } else if (t === 'TABLE') {
+          warn.add('표(칸을 띄어 쓴 글로 바뀜)');
+          n.querySelectorAll('tr').forEach((tr) => {
+            const runs = [];
+            Array.from(tr.children).forEach((td, i) => { if (i) runs.push({ text: '  ', f: {} }); para(td).forEach((rs, j) => { if (j) runs.push({ text: ' ', f: {} }); runs.push(...rs); }); });
+            items.push({ kind: 'p', runs, src: null });
+          });
+        } else if (t === 'HR') continue;
+        else if (n.children.length) visit(n);
+        else { const parts = para(n); parts.forEach((runs) => items.push({ kind: 'p', runs, src: null })); }
+      }
+    };
+    visit(root);
+    return items;
+  }
+
+  const cols = (b) => (b >= 0x81 ? 2 : 1);
+  const isWordByte = (c) => (c >= 0x30 && c <= 0x39) || (c >= 0x41 && c <= 0x5a) || (c >= 0x61 && c <= 0x7a);
+  // NK-Editor keeps wrapped lines; edited paragraphs are wrapped by width in half-width columns
+  function wrap(bytes, attrs, first, rest) {
+    const out = [];
+    let s = 0;
+    while (s < bytes.length) {
+      const cap = out.length ? rest : first;
+      let c = 0, i = s, brk = -1;
+      while (i < bytes.length) {
+        const w = bytes[i] >= 0x81 && i + 1 < bytes.length ? 2 : 1;
+        if (c + cols(bytes[i]) > cap && bytes[i] !== 0x20 && bytes[i] !== 0x15) { brk = i; break; }
+        c += cols(bytes[i]); i += w;
+      }
+      if (brk < 0) { out.push([s, bytes.length]); break; }
+      // keep a run of ASCII letters/digits together when it started on this line
+      if (isWordByte(bytes[brk]) && brk > s && isWordByte(bytes[brk - 1])) {
+        let ws = brk; while (ws > s && isWordByte(bytes[ws - 1])) ws--;
+        if (ws > s) brk = ws;
+      }
+      out.push([s, brk]);
+      s = brk;
+    }
+    return out.map(([a, z]) => ({ bytes: bytes.slice(a, z), attrs: attrs.slice(a, z) }));
+  }
+
+  async function write(ed, o) {
+    o = o || {};
+    const src = ed.hltSrc;
+    if (!src) throw new Error('이 문서는 HLT에서 열지 않아 .HLT로 저장할 수 없습니다. 통합명세서작성기에서 만든 .HLT를 열어 고친 뒤 저장해 주세요.');
+    const warn = new Set(), bad = new Set();
+    const items = collect(ed.body, warn);
+    // objects: keep every original object (same numbers), add new pictures at the end
+    const objRaw = src.objs.map((x) => x.raw);
+    const picTmpl = (src.objs.find((x) => x.kind === 'pic') || {}).raw || null;
+    const imgObj = new Map();
+    const objFor = async (img) => {
+      const id = img.getAttribute('data-hlt-obj');
+      const ratio = img.naturalWidth ? img.naturalHeight / img.naturalWidth : 1;
+      let w = parseFloat(img.style.width) || parseFloat(img.getAttribute('width')) || img.naturalWidth || 100;
+      let h = parseFloat(img.style.height) || parseFloat(img.getAttribute('height')) || w * ratio;
+      w = Math.max(1, Math.round(w)); h = Math.max(1, Math.round(h));
+      if (id != null && src.objs[+id] && src.objs[+id].kind === 'pic' && img.getAttribute('data-hlt-src') !== 'changed') {
+        const ob = src.objs[+id];
+        if (Math.abs(ob.w - w) <= 1 && Math.abs(ob.h - h) <= 1) return +id;
+        objRaw[+id] = picRecord(ob.raw, ob.data, w, h, null);
+        return +id;
+      }
+      const key = img.src + '|' + w + 'x' + h;
+      if (imgObj.has(key)) return imgObj.get(key);
+      const tif = await imageToTIFF(img.src);
+      const n = objRaw.length;
+      objRaw.push(picRecord(picTmpl, tif, w, h, `C:\\OfficeLite\\image${String(n).padStart(5, '0')}.tif`));
+      imgObj.set(key, n);
+      return n;
+    };
+    // style of formatted text: not mapped yet
+    const fmtUsed = new Set();
+    const outLines = []; // { bytes, attrRec, shape, ident }
+    let prevSig = '', claimN = 0, figN = 0;
+    for (const it of items) {
+      if (it.kind === 'pb') {
+        const k = it.src != null ? +it.src : -1;
+        const orig = src.items[k];
+        if (orig && orig.kind === 'pb') { const li = orig.lines[0]; outLines.push({ bytes: src.lines[li], attrRec: src.attrRaw[li], shape: src.lineShape[li], ident: false }); }
+        else outLines.push({ bytes: Uint8Array.of(0x0c), attrRec: null, attrs: [0], shape: 3, ident: false });
+        continue;
+      }
+      // signature of the current paragraph
+      let sig = '', hasFmt = false;
+      for (const r of it.runs) {
+        if (r.img) { sig += '\uFFFC' + (r.img.getAttribute('data-hlt-obj') || 'new'); continue; }
+        sig += r.text;
+        if (r.f.b || r.f.i || r.f.u || r.f.sup || r.f.sub) hasFmt = true;
+      }
+      const k = it.src != null ? +it.src : -1;
+      const orig = src.items[k];
+      const plain = sig.replace(/\uFFFC\w+/g, '');
+      const ident = /^【[^】]+】$/.test(plain.trim()) && !/\uFFFC/.test(sig);
+      if (orig && orig.kind === 'p' && orig.sig === sig && !hasFmt) {
+        // unchanged: original lines, object numbers and shapes
+        let picsOK = true;
+        for (const r of it.runs) if (r.img) { const id = await objFor(r.img); if (String(id) !== r.img.getAttribute('data-hlt-obj')) picsOK = false; }
+        if (picsOK) {
+          orig.lines.forEach((li, j) => outLines.push({ bytes: src.lines[li], attrRec: src.attrRaw[li], shape: src.lineShape[li], ident: ident && j === 0, name: plain.trim() }));
+          prevSig = plain; continue;
+        }
+      }
+      // changed or new paragraph: encode
+      const bytes = [], attrs = [];
+      for (const r of it.runs) {
+        if (r.img) { const id = await objFor(r.img); bytes.push(0x5f); attrs.push(id); continue; }
+        if (r.f.b || r.f.i || r.f.u || r.f.sup || r.f.sub) ['b', 'i', 'u', 'sup', 'sub'].forEach((x) => r.f[x] && fmtUsed.add(x));
+        for (const ch of r.text) { const e = encChar(ch, bad); e.forEach((x) => { bytes.push(x); attrs.push(0); }); }
+      }
+      bytes.push(0x15); attrs.push(0);
+      const name = plain.trim();
+      let shape = 5;
+      if (ident) {
+        const m = /^【(청구항|도)\s*(\d+)】$/.exec(name);
+        if (TOP.has(name)) shape = 3;
+        else if (m && +m[2] >= 2) shape = 7;
+        else shape = 9;
+      } else if (/^【발명(?:\(고안\))?의 명칭】$/.test(prevSig.trim())) shape = 10;
+      if (orig && orig.kind === 'p' && orig.shape != null && !ident && shape === 5) shape = orig.shape;
+      prevSig = plain;
+      const indented = shape === 5 || shape === 10;
+      const parts = ident ? [{ bytes, attrs }] : wrap(bytes, attrs, indented ? 70 : 78, 78);
+      parts.forEach((pt, j) => outLines.push({ bytes: Uint8Array.from(pt.bytes), attrRec: null, attrs: pt.attrs, shape, ident: ident && j === 0, name, uniform: shape !== 5 && pt.attrs.every((a) => a === pt.attrs[0]) }));
+    }
+    if (bad.size) warn.add('HLT에 쓸 수 없는 글자(?로 바뀜): ' + Array.from(bad).slice(0, 12).join(' '));
+    if (fmtUsed.size) warn.add('글자 모양(' + Array.from(fmtUsed).map((x) => ({ b: '굵게', i: '기울임', u: '밑줄', sup: '위첨자', sub: '아래첨자' })[x]).join('·') + ')은 아직 HLT에 반영되지 않아 보통 글자로 저장됨');
+    // identifiers (structure window)
+    const idents = outLines.filter((l) => l.ident);
+    const names = idents.map((l) => l.name);
+    let identNo = 0;
+    outLines.forEach((l) => { l.idNo = l.ident ? ++identNo : 0; });
+    // body
+    const B = new Buf();
+    const sameTree = names.length === src.treeNames.length && names.every((n, i) => n === src.treeNames[i]);
+    if (sameTree) B.bytes(src.pre);
+    else {
+      B.bytes(new Uint8Array(44));
+      const base = 0x037db7e0;
+      names.forEach((n, i) => {
+        const nb = new Uint8Array(51); const eb = []; for (const ch of n) encChar(ch, bad).forEach((x) => eb.push(x));
+        nb.set(eb.slice(0, 50));
+        B.bytes(nb).u32(eb.length).u32(i + 1).u32(i < names.length - 1 ? base - 0x50 * i : 0).u32(i > 0 ? base - 0x50 * (i - 2) : 0);
+      });
+      B.bytes(new Uint8Array(51)).u32(0).u32(0xffffffff).u32(0).u32(0);
+    }
+    outLines.forEach((l) => { B.bytes(l.bytes); B.bytes([0x0d, 0x0a]); });
+    B.bytes(ascii(MARK));
+    outLines.forEach((l) => {
+      if (l.attrRec) { B.bytes(l.attrRec); return; }
+      if (l.uniform || l.bytes.length === 1 && l.bytes[0] === 0x0c) { B.u32(1).u32(l.attrs[0] || 0); return; }
+      B.u32(l.bytes.length); l.attrs.forEach((a) => B.u32(a));
+    });
+    B.bytes([0xbf]).u32(objRaw.length); objRaw.forEach((r) => B.bytes(r));
+    B.bytes([0xbf]); outLines.forEach((l) => B.u32(l.shape).u32(0).u32(0));
+    B.bytes(src.tailA);
+    B.bytes([0xbf]); outLines.forEach((l) => B.u32(0).u32(l.idNo));
+    B.bytes(src.tailB);
+    const body = B.out();
+    const comp = await deflateRaw(body);
+    const F = new Buf();
+    F.bytes(src.header).bytes(comp).u32(crc32(body)).u32(body.length);
+    return { bytes: F.out(), warn: Array.from(warn), body };
+  }
+
+  OL.hlt = { read, write, _tiffToRGBA: tiffToRGBA, _encoder: encoder, _crc32: crc32 };
 })();

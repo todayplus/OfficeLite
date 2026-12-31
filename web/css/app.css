@@ -332,6 +332,23 @@ table.kv.keys th{width:18%}
 .symgrid{display:grid;grid-template-columns:repeat(10,28px);gap:2px;padding:4px}
 .symgrid button{width:28px;height:28px;border:1px solid var(--border2);background:var(--panel);border-radius:4px;font-size:15px;padding:0}
 .symgrid button:hover{background:var(--hover);border-color:var(--word)}
+.symmore{padding:4px 4px 2px;border-top:1px solid var(--border);margin-top:4px}.symmore .btn{width:100%}
+.charmap{display:grid;grid-template-columns:1fr 190px;grid-template-rows:auto auto;gap:10px 14px}
+.cm-main{display:flex;flex-direction:column;min-width:0}
+.cm-tabs{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:8px}
+.cm-tabs button{border:1px solid var(--border2);background:var(--panel);border-radius:14px;padding:4px 10px;font-size:12.5px;cursor:pointer;color:var(--text)}
+.cm-tabs button.on{background:var(--word);border-color:var(--word);color:#fff}
+.cm-grid{display:flex;flex-wrap:wrap;align-content:flex-start;gap:3px;height:340px;overflow:auto;border:1px solid var(--border);border-radius:6px;padding:6px;background:var(--bg)}
+.cm-sec{flex-basis:100%;font-size:11.5px;color:var(--muted);margin:6px 0 2px}
+.cm-sec:first-child{margin-top:0}
+.cm-ch{width:34px;height:34px;border:1px solid var(--border2);background:var(--panel);border-radius:4px;font-size:18px;padding:0;cursor:pointer;color:var(--text);font-family:'Malgun Gothic','맑은 고딕','Batang','바탕',sans-serif}
+.cm-ch:hover,.cm-ch:focus{background:var(--hover);border-color:var(--word);outline:none}
+.cm-side{display:flex;flex-direction:column;gap:8px}
+.cm-big{height:120px;border:1px solid var(--border);border-radius:8px;display:flex;align-items:center;justify-content:center;font-size:64px;background:var(--panel);font-family:'Malgun Gothic','맑은 고딕','Batang','바탕',sans-serif}
+.cm-info{font-size:12px;color:var(--muted);min-height:32px}
+.cm-tip{font-size:11.5px;color:var(--muted);line-height:1.5;border-top:1px solid var(--border);padding-top:8px}
+.cm-recent{grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:center;gap:3px}
+.cm-lbl{font-size:12px;color:var(--muted);margin-right:6px}.cm-empty{font-size:12px;color:var(--muted)}
 
 /* ---------- EXCEL ---------- */
 .excel-view{flex-direction:column;background:var(--panel)}

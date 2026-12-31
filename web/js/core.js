@@ -4,7 +4,7 @@
 (function () {
   'use strict';
   const OL = (window.OL = window.OL || {});
-  OL.VERSION = '1.2.2';
+  OL.VERSION = '1.3.0';
   OL.APP_NAME = '오피스 라이트';
 
   /* ---------- DOM helpers ---------- */
@@ -220,6 +220,7 @@
     diff: ['vendor/diff.min.js'],
     hwpx: ['vendor/jszip.min.js', 'js/hwpx-tpl.js', 'js/hwpx.js'],
     hlt: ['vendor/jszip.min.js', 'js/hlt.js'],
+    charmap: ['js/charmap.js'],
   };
   OL.need = async (...groups) => {
     for (const g of groups) {
