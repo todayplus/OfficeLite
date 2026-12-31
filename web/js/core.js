@@ -203,6 +203,7 @@
     'vendor/chart.umd.min.js': ['chart.js@4.6.3/dist/chart.umd.min.js'],
     'vendor/pptxgen.min.js': ['pptxgenjs@4.0.1/dist/pptxgen.min.js'],
     'vendor/diff.min.js': ['diff@9.0.0/dist/diff.min.js'],
+    'vendor/pako_deflate.min.js': ['pako@2.1.0/dist/pako_deflate.min.js'],
   };
   const useCDN = () => OL.inArtifact || document.documentElement.dataset.libs === 'cdn';
   async function loadLib(src) {
@@ -219,7 +220,7 @@
     ppt: ['vendor/jszip.min.js', 'vendor/pptxgen.min.js'],
     diff: ['vendor/diff.min.js'],
     hwpx: ['vendor/jszip.min.js', 'js/hwpx-tpl.js', 'js/hwpx.js'],
-    hlt: ['vendor/jszip.min.js', 'js/hlt.js'],
+    hlt: ['vendor/jszip.min.js', 'vendor/pako_deflate.min.js', 'js/hlt.js'],
     charmap: ['js/charmap.js'],
   };
   OL.need = async (...groups) => {

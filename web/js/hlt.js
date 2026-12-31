@@ -406,15 +406,12 @@
   }
   const CRC_T = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
   function crc32(b) { let c = 0xffffffff; for (let i = 0; i < b.length; i++) c = CRC_T[(c ^ b[i]) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; }
-  async function deflateRaw(b) {
-    if (typeof CompressionStream !== 'undefined') {
-      try { return new Uint8Array(await new Response(new Blob([b]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer()); } catch (e) { /* fall back */ }
-    }
-    const z = new window.JSZip();
-    z.file('b', b, { compression: 'DEFLATE', compressionOptions: { level: 6 } });
-    const zb = new Uint8Array(await z.generateAsync({ type: 'uint8array' }));
-    const csize = u32(zb, 18), off = 30 + u16(zb, 26) + u16(zb, 28);
-    return zb.slice(off, off + csize);
+  /* 통합명세서작성기는 압축을 풀 때 4KB 창만 기억해서, 그보다 먼 곳을 되짚는 압축(브라우저 기본 32KB 창)은
+     글자가 엉뚱하게 바뀐다. 그래서 NK-Editor가 쓰는 것과 같은 4KB 창(zlib windowBits 12)으로만 압축한다. */
+  const WBITS = 12;
+  function deflateRaw(b) {
+    if (!window.pako || !window.pako.deflateRaw) throw new Error('HLT 압축 라이브러리(pako)를 불러오지 못했습니다');
+    return window.pako.deflateRaw(b, { level: 6, windowBits: WBITS, memLevel: 8 });
   }
   class Buf {
     constructor() { this.parts = []; this.len = 0; }
@@ -700,5 +697,5 @@
     return { bytes: F.out(), warn: Array.from(warn), body };
   }
 
-  OL.hlt = { read, write, _tiffToRGBA: tiffToRGBA, _encoder: encoder, _crc32: crc32 };
+  OL.hlt = { read, write, _tiffToRGBA: tiffToRGBA, _encoder: encoder, _crc32: crc32, _deflateRaw: deflateRaw };
 })();
