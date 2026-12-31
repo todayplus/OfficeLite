@@ -15,6 +15,21 @@
   const MAGIC = 'HAN Lite Document';
   const MARK = '~`!@#$%^&*()-+|=-TeCfMt\r\n';
   const MM = 96 / 25.4;
+  /* character-shape flags (from NK-Editor samples): 0x01 italic, 0x02 bold, 0x04 underline, 0x10 superscript, 0x20 subscript;
+     0x10000 marks a spell-check word and is not formatting */
+  const F_I = 0x01, F_B = 0x02, F_U = 0x04, F_SUP = 0x10, F_SUB = 0x20, F_MASK = 0x37;
+  // a text signature with formatting marks, built the same way when reading and when writing
+  function fmtSig(pairs) {
+    let out = '', cur = 0;
+    for (const [t, fl] of pairs) {
+      if (!t) continue;
+      if (fl !== cur) { if (cur) out += '\u0002'; if (fl) out += '\u0001' + fl + ':'; cur = fl; }
+      out += t;
+    }
+    if (cur) out += '\u0002';
+    return out;
+  }
+  const fmtTags = (fl) => [fl & F_B ? 'b' : '', fl & F_I ? 'i' : '', fl & F_U ? 'u' : '', fl & F_SUP ? 'sup' : fl & F_SUB ? 'sub' : ''].filter(Boolean);
 
   const u32 = (b, o) => (b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24)) >>> 0;
   const u16 = (b, o) => b[o] | (b[o + 1] << 8);
@@ -233,6 +248,14 @@
     if (p !== to) return null;
     return { pshapes: secs[0], s1: secs[1], s2: secs[2], rows: secs[3], cells: secs[4], s5: secs[5], styles: secs[6] };
   }
+  // column boundaries (twips) of a table read from a file: every cell's x and x + width
+  function tableGrid(it) {
+    const xs = new Set();
+    it.rows.forEach((r) => r.cells.forEach((c) => { if (c.rec) { xs.add(c.rec[4]); xs.add(c.rec[4] + c.rec[5]); } }));
+    const g = Array.from(xs).sort((a, b) => a - b);
+    return g.filter((x, i) => i === 0 || x - g[i - 1] > 2); // boundaries a few twips apart are one
+  }
+  const spanIn = (grid, x, w) => Math.max(1, grid.filter((g) => g > x && g <= x + w + 2).length);
   const i32s = (rec) => { const a = []; for (let i = 0; i + 4 <= rec.length; i += 4) a.push(u32(rec, i) | 0); return a; };
 
   async function read(data, o) {
@@ -333,21 +356,25 @@
           }
           const w = c >= 0x81 && i + 1 < L.length ? 2 : 1;
           const sym = !!(ob && ob.kind === 'char' && /symbol/i.test(ob.font));
+          const fl = ob && ob.kind === 'char' ? ob.flags & F_MASK : 0;
           const last = runs[runs.length - 1];
-          if (last && last.bytes && last.sym === sym) last.bytes.push(...L.subarray(i, i + w));
-          else runs.push({ bytes: Array.from(L.subarray(i, i + w)), sym });
+          if (last && last.bytes && last.sym === sym && last.fl === fl) last.bytes.push(...L.subarray(i, i + w));
+          else runs.push({ bytes: Array.from(L.subarray(i, i + w)), sym, fl });
           i += w;
         }
       }
       return runs;
     };
-    const sigOf = (runs) => runs.map((r) => (r.pic != null ? '\uFFFC' + r.pic : r.sym ? symbolText(r.bytes) : cp949(Uint8Array.from(r.bytes)))).join('');
+    const runText = (r) => (r.pic != null ? '\uFFFC' + r.pic : r.sym ? symbolText(r.bytes) : cp949(Uint8Array.from(r.bytes)));
+    const sigOf = (runs) => runs.map(runText).join('');
+    const fsigOf = (runs) => fmtSig(runs.map((r) => [runText(r), r.pic != null ? 0 : r.fl || 0]));
     let tablesOK = !!tA;
     for (const it of items) {
       if (it.kind === 'p') {
         it.runs = runsOf(it.lines);
         it.shape = lineShape.length ? lineShape[it.lines[0]] : 5;
         it.sig = sigOf(it.runs);
+        it.fsig = fsigOf(it.runs);
       } else if (it.kind === 't') {
         // rows → cells → paragraphs
         it.rows = [];
@@ -370,6 +397,7 @@
           if (cur.length) paras.push(cur);
           c.paras = paras.map((pl) => runsOf(pl));
           c.text = c.paras.map(sigOf).join('\n');
+          c.fsig = c.paras.map(fsigOf).join('\n');
           const A = attrs[c.lines[0]];
           c.char = A && A.length ? A[0] : 0;
           c.shape = lineShape.length ? lineShape[c.lines[0]] : 0;
@@ -381,6 +409,22 @@
         }
         it.sig = it.rows.map((r) => r.cells.map((c) => c.text).join('\t')).join('\n');
       }
+    }
+    // tables that follow each other with nothing between are one run of lines: split where a row has no previous row
+    for (let k = items.length - 1; k >= 0; k--) {
+      const it = items[k];
+      if (it.kind !== 't' || !it.rowRecs || it.rows.length < 2) continue;
+      const starts = it.rows.map((r, i) => i).filter((i) => i > 0 && it.rowRecs[i] && it.rowRecs[i][6] === -1);
+      if (!starts.length) continue;
+      const parts = [];
+      [0].concat(starts).forEach((a, j, arr) => {
+        const z = j + 1 < arr.length ? arr[j + 1] : it.rows.length;
+        const rows = it.rows.slice(a, z), rowRecs = it.rowRecs.slice(a, z);
+        const lns = [];
+        rows.forEach((r) => { r.cells.forEach((c) => lns.push(...c.lines)); if (r.end != null) lns.push(r.end); });
+        parts.push({ kind: 't', lines: lns, rows, rowRecs, sig: rows.map((r) => r.cells.map((c) => c.text).join('\t')).join('\n') });
+      });
+      items.splice(k, 1, ...parts);
     }
     // images → PNG
     const urls = {};
@@ -410,7 +454,7 @@
       let inner = '';
       for (const r of runs) {
         if (r.pic != null) { const u = urls[r.pic]; inner += u ? `<img src="${u.url}" data-hlt-obj="${r.pic}" style="width:${u.w}px;height:${u.h}px">` : '[그림]'; }
-        else inner += esc(r.sym ? symbolText(r.bytes) : cp949(Uint8Array.from(r.bytes))).replace(/\t/g, '&emsp;');
+        else { const tg = fmtTags(r.fl || 0); inner += tg.map((x) => `<${x}>`).join('') + esc(r.sym ? symbolText(r.bytes) : cp949(Uint8Array.from(r.bytes))).replace(/\t/g, '&emsp;') + tg.reverse().map((x) => `</${x}>`).join(''); }
       }
       return inner;
     };
@@ -418,19 +462,22 @@
     items.forEach((it, k) => {
       if (it.kind === 'pb') { html += `<div class="ol-pagebreak" contenteditable="false" data-hlt-p="${k}"></div>`; return; }
       if (it.kind === 't') {
-        const first = it.rows[0] ? it.rows[0].cells : [];
-        const widths = first.map((c) => (c.rec ? Math.max(20, Math.round(c.rec[5] / TW)) : 120));
+        // column grid from every cell's x and x + width; a cell covering several grid columns is merged across them
+        const grid = tableGrid(it);
+        const widths = grid.slice(1).map((x, i) => Math.max(10, Math.round((x - grid[i]) / TW)));
         const total = widths.reduce((a, b) => a + b, 0);
         let t = `<table data-hlt-t="${k}" style="border-collapse:collapse;width:${total}px;margin:2pt auto"><colgroup>${widths.map((w) => `<col style="width:${w}px">`).join('')}</colgroup><tbody>`;
         for (const r of it.rows) {
           t += '<tr>';
           r.cells.forEach((c, ci) => {
+            const span = c.rec ? spanIn(grid, c.rec[4], c.rec[5]) : 1;
+            const rspan = c.rec && c.rec[17] > 1 ? c.rec[17] : 1;
             const ob = objs[c.char];
             const pt = ob && ob.kind === 'char' && ob.pt >= 6 && ob.pt <= 40 ? ob.pt : 10;
             const ps = pshapes[c.shape];
             const al = ps ? (ps.flags & 1 ? 'center' : ps.flags & 0x400 ? 'left' : 'justify') : 'center';
             const w = c.rec ? Math.max(20, Math.round(c.rec[5] / TW)) : widths[ci] || 120;
-            t += `<td style="border:1px solid #000000;width:${w}px;vertical-align:middle">${c.paras.map((p) => `<p style="text-align:${al};font-size:${pt}pt">${runsHTML(p) || '<br>'}</p>`).join('')}</td>`;
+            t += `<td${span > 1 ? ` colspan="${span}"` : ''}${rspan > 1 ? ` rowspan="${rspan}"` : ''} style="border:1px solid #000000;width:${w}px;vertical-align:middle">${c.paras.map((p) => `<p style="text-align:${al};font-size:${pt}pt">${runsHTML(p) || '<br>'}</p>`).join('')}</td>`;
           });
           t += '</tr>';
         }
@@ -446,7 +493,8 @@
         } else {
           const t = r.sym ? symbolText(r.bytes) : cp949(Uint8Array.from(r.bytes));
           if (t.trim()) onlyPic = false;
-          inner += esc(t).replace(/\t/g, '&emsp;');
+          const tg = fmtTags(r.fl || 0);
+          inner += tg.map((x) => `<${x}>`).join('') + esc(t).replace(/\t/g, '&emsp;') + tg.reverse().map((x) => `</${x}>`).join('');
         }
       }
       const ps = pshapes[it.shape] || null;
@@ -463,7 +511,7 @@
     });
     if (!html) html = '<p><br></p>';
     const src = (objEnd > 0 && shapeAt > 0 && idAt > 0) ? {
-      header: b.slice(0, 0x108), pre: body.slice(0, tpos), lines, attrRaw, attrs, lineShape, lineShapeRaw: Array.from({ length: nL }, (_, k) => body.slice(shapeAt + 1 + k * 12, shapeAt + 13 + k * 12)), items, objs, tA, tablesOK,
+      header: b.slice(0, 0x108), pre: body.slice(0, tpos), lines, attrRaw, attrs, lineShape, lineCell, lineShapeRaw: Array.from({ length: nL }, (_, k) => body.slice(shapeAt + 1 + k * 12, shapeAt + 13 + k * 12)), items, objs, tA, tablesOK,
       tailA: body.slice(shapeAt + 1 + nL * 12, idAt), tailB: body.slice(idAt + 1 + nL * 8),
       treeNames: items.filter((it) => it.kind === 'p' && /^【[^】]+】$/.test(it.sig)).map((it) => it.sig),
     } : null;
@@ -628,8 +676,9 @@
     const tableOK = (tb) => {
       const rows = Array.from(tb.rows);
       if (!rows.length || tb.querySelector('table')) return false;
-      const n = rows[0].cells.length;
-      return n > 0 && rows.every((tr) => tr.cells.length === n && Array.from(tr.cells).every((td) => td.colSpan === 1 && td.rowSpan === 1));
+      const width = (tr) => Array.from(tr.cells).reduce((a, td) => a + (td.colSpan || 1), 0);
+      const n = width(rows[0]);
+      return n > 0 && rows.every((tr) => width(tr) === n && Array.from(tr.cells).every((td) => (td.rowSpan || 1) === 1));
     };
     const cellParas = (td) => {
       const out = [];
@@ -651,10 +700,10 @@
           const parts = para(n);
           parts.forEach((runs, i) => items.push({ kind: 'p', runs, src: i === 0 && parts.length === 1 ? n.getAttribute('data-hlt-p') : null }));
         } else if (t === 'TABLE' && tableOK(n)) {
-          const rows = Array.from(n.rows).map((tr) => Array.from(tr.cells).map((td) => ({ paras: cellParas(td), align: cellAlign(td), px: /(px|%)$/.test(td.style.width || '') ? parseFloat(td.style.width) || 0 : 0 })));
+          const rows = Array.from(n.rows).map((tr) => Array.from(tr.cells).map((td) => ({ paras: cellParas(td), align: cellAlign(td), span: td.colSpan || 1, px: /(px|%)$/.test(td.style.width || '') ? parseFloat(td.style.width) || 0 : 0 })));
           items.push({ kind: 't', rows, src: n.getAttribute('data-hlt-t') });
         } else if (t === 'TABLE') {
-          warn.add('병합된 칸이 있거나 줄마다 칸 수가 다른 표(칸을 띄어 쓴 글로 바뀜)');
+          warn.add('세로로 병합된 칸이 있거나 줄마다 칸 수가 다른 표(칸을 띄어 쓴 글로 바뀜)');
           n.querySelectorAll('tr').forEach((tr) => {
             const runs = [];
             Array.from(tr.children).forEach((td, i) => { if (i) runs.push({ text: '  ', f: {} }); para(td).forEach((rs, j) => { if (j) runs.push({ text: ' ', f: {} }); runs.push(...rs); }); });
@@ -725,8 +774,24 @@
       imgObj.set(key, n);
       return n;
     };
-    // style of formatted text: not mapped yet
-    const fmtUsed = new Set();
+    // formatted text: a character shape like the base one with the formatting flags set (NK-Editor makes them the same way)
+    const flOf = (f) => (f ? (f.i ? F_I : 0) | (f.b ? F_B : 0) | (f.u ? F_U : 0) | (f.sup ? F_SUP : f.sub ? F_SUB : 0) : 0);
+    const charCache = new Map();
+    const charFor = (base, fl) => {
+      if (!fl) return base;
+      const key = base + ':' + fl;
+      if (charCache.has(key)) return charCache.get(key);
+      const b0 = objRaw[base];
+      let id = base;
+      if (b0 && u32(b0, 0) !== 0x80) {
+        const want = b0.slice(0, 0x64);
+        new DataView(want.buffer).setUint32(0, ((u32(b0, 0) & ~F_MASK & ~0x10000) | fl) >>> 0, true);
+        id = objRaw.findIndex((r) => r.length === 0x64 && r.every((x, j) => x === want[j]));
+        if (id < 0) { id = objRaw.length; objRaw.push(want); }
+      }
+      charCache.set(key, id);
+      return id;
+    };
     const outLines = []; // { bytes, attrRec, shape, ident, cell }
     let prevSig = '', claimN = 0, figN = 0;
     // tables: paragraph shapes and the character shape NK-Editor uses for cells (added when the file has none)
@@ -751,77 +816,95 @@
       return cellChar;
     };
     const rowRecs = [], cellRecs = []; // records 1.. of the row and cell lists, in document order
-    let rowCounter = 0;
-    const ROW_T = [1, 0, 0, 0, 0, 117, -1, -1, 800, 0, 40, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    // when every table comes back exactly as it was, at the same lines, the original lists are kept byte for byte
+    // (NK-Editor leaves deleted rows and cells in them)
+    let tablesVerbatim = true;
+    const tablesSeen = [];
+    const ROW_T = [1, 0, 0, 0, 0, 117, -1, -1, 800, 0, 40, 0, 0, 0, 0, 0, -1, -1, 0, 0];
     const CELL_T = [1, 0, -1, -1, 0, 0, 15, 15, 15, 15, 15, 40, 104, 0, 0, 0, 0, 1, 1, 0];
-    const encRuns = (runs) => {
-      const bytes = [];
+    const encRuns = (runs, base) => {
+      const bytes = [], attrs = [];
       for (const r of runs) {
         if (r.img) { warn.add('표 안의 그림(빠짐)'); continue; }
-        if (r.f.b || r.f.i || r.f.u || r.f.sup || r.f.sub) ['b', 'i', 'u', 'sup', 'sub'].forEach((x) => r.f[x] && fmtUsed.add(x));
-        for (const ch of r.text) encChar(ch, bad).forEach((x) => bytes.push(x));
+        const id = charFor(base, flOf(r.f));
+        for (const ch of r.text) encChar(ch, bad).forEach((x) => { bytes.push(x); attrs.push(id); });
       }
-      return bytes;
+      return { bytes, attrs };
     };
     const runsText = (runs) => runs.map((r) => (r.img ? '\uFFFC' : r.text)).join('');
+    const runsFsig = (runs) => fmtSig(runs.map((r) => (r.img ? ['\uFFFC' + (r.img.getAttribute('data-hlt-obj') || 'new'), 0] : [r.text, flOf(r.f)])));
     async function writeTable(it) {
       const k = it.src != null ? +it.src : -1;
       const orig = src.items[k] && src.items[k].kind === 't' ? src.items[k] : null;
-      const nCols = it.rows[0].length;
-      // column x / width (twips): the original table's when the column count is the same, else NK-Editor's default total width
-      let geo;
-      if (orig && orig.rows[0] && orig.rows[0].cells.length === nCols && orig.rows[0].cells.every((c) => c.rec)) geo = orig.rows[0].cells.map((c) => [c.rec[4], c.rec[5]]);
-      else {
-        // widths the table states (px or %), else equal columns
-        const px = it.rows[0].every((c) => c.px > 0) ? it.rows[0].map((c) => c.px) : it.rows[0].map(() => 1);
-        const sum = px.reduce((a, b) => a + b, 0);
+      const nGrid = it.rows[0].reduce((a, c) => a + c.span, 0);
+      // column boundaries (twips): the original table's when it has as many grid columns, else NK-Editor's default total width
+      let grid = orig ? tableGrid(orig) : null;
+      if (!grid || grid.length - 1 !== nGrid) {
         const T = 8544; // NK-Editor's default table width (3 × 2848 twips)
-        let x = 0;
-        geo = px.map((v, i) => { const w = i === nCols - 1 ? T - x : Math.max(300, Math.round((T * v) / sum)); const g = [x, w]; x += w; return g; });
+        const plain = it.rows.find((r) => r.length === nGrid && r.every((c) => c.px > 0)); // widths the table states (px or %)
+        const px = plain ? plain.map((c) => c.px) : new Array(nGrid).fill(1);
+        const sum = px.reduce((a, b) => a + b, 0);
+        grid = [0];
+        px.forEach((v, i) => grid.push(i === nGrid - 1 ? T : grid[i] + Math.max(300, Math.round((T * v) / sum))));
       }
+      const origGrid = orig ? tableGrid(orig) : null;
+      let same = !!orig && orig.rows.length === it.rows.length;
       const rowShape = pshapeIdx(0x800, 0x82), centerShape = pshapeIdx(1, 0x82); // same numbers NK-Editor gives them when it adds them
       it.rows.forEach((row, ri) => {
-        const oRow = orig && orig.rows[ri] && orig.rows[ri].cells.length === nCols ? orig.rows[ri] : null;
+        const oRow = orig && orig.rows[ri] && orig.rows[ri].cells.length === row.length ? orig.rows[ri] : null;
         const rowNo = rowRecs.length + 1;
         const firstCell = cellRecs.length + 1;
+        let gc = 0;
         row.forEach((cell, ci) => {
-          const oc = oRow ? oRow.cells[ci] : null;
+          const x = grid[gc], w = grid[Math.min(gc + cell.span, grid.length - 1)] - x;
+          gc += cell.span;
+          let oc = oRow ? oRow.cells[ci] : null;
+          if (oc && oc.rec && origGrid && spanIn(origGrid, oc.rec[4], oc.rec[5]) !== cell.span) oc = null;
           const cellNo = cellRecs.length + 1;
           const startLine = outLines.length;
-          const text = cell.paras.map(runsText).join('\n');
-          if (oc && oc.text === text && !cell.paras.some((rs) => rs.some((r) => r.img || (r.f && (r.f.b || r.f.i || r.f.u || r.f.sup || r.f.sub))))) {
-            oc.lines.forEach((li) => outLines.push({ bytes: src.lines[li], attrRec: src.attrRaw[li], shape: src.lineShape[li], ident: false, cell: cellNo }));
+          const fsig = cell.paras.map(runsFsig).join('\n');
+          if (oc && oc.fsig === fsig && !cell.paras.some((rs) => rs.some((r) => r.img))) {
+            if (oc.lines[0] !== startLine) same = false;
+            oc.lines.forEach((li) => outLines.push({ bytes: src.lines[li], attrRec: src.attrRaw[li], shape: src.lineShape[li], ident: false, cell: cellNo, origCell: src.lineCell[li] }));
           } else {
+            same = false;
             const chr = oc ? oc.char : cellCharId();
             const shape = oc ? oc.shape : cell.align === 'center' ? centerShape : rowShape;
             const nonEmpty = cell.paras.filter((rs) => runsText(rs).trim());
             if (nonEmpty.length > 1) warn.add('표 칸 안의 여러 줄(한 줄로 이어 저장)');
-            const bytes = [];
-            cell.paras.forEach((rs, j) => { const b = encRuns(rs); if (j && b.length && bytes.length) bytes.push(0x20); bytes.push(...b); });
-            bytes.push(0x13);
-            const cap = Math.max(4, Math.floor(geo[ci][1] / 100) - 2);
-            wrap(bytes, bytes.map(() => chr), cap, cap).forEach((pt) => outLines.push({ bytes: Uint8Array.from(pt.bytes), attrRec: null, attrs: pt.attrs, shape, ident: false, cell: cellNo }));
+            const bytes = [], at = [];
+            cell.paras.forEach((rs, j) => { const e = encRuns(rs, chr); if (j && e.bytes.length && bytes.length) { bytes.push(0x20); at.push(chr); } bytes.push(...e.bytes); at.push(...e.attrs); });
+            bytes.push(0x13); at.push(chr);
+            const cap = Math.max(4, Math.floor(w / 100) - 2);
+            wrap(bytes, at, cap, cap).forEach((pt) => outLines.push({ bytes: Uint8Array.from(pt.bytes), attrRec: null, attrs: pt.attrs, shape, ident: false, cell: cellNo }));
           }
           const rec = oc && oc.rec ? oc.rec.slice() : CELL_T.slice();
-          rec[1] = rowNo; rec[2] = ci < nCols - 1 ? cellNo + 1 : -1; rec[3] = ci > 0 ? cellNo - 1 : -1;
-          rec[4] = geo[ci][0]; rec[5] = geo[ci][1]; rec[13] = startLine; rec[14] = outLines.length - 1;
+          rec[0] = 1; rec[1] = rowNo; rec[2] = ci < row.length - 1 ? cellNo + 1 : -1; rec[3] = ci > 0 ? cellNo - 1 : -1;
+          rec[4] = x; rec[5] = w; rec[13] = startLine; rec[14] = outLines.length - 1;
+          if (cell.span > 1) rec[18] = cell.span; else if (rec[18] > 1) rec[18] = 1;
           cellRecs.push(rec);
         });
         const lastCell = cellRecs.length;
-        if (oRow && oRow.end != null) outLines.push({ bytes: src.lines[oRow.end], attrRec: src.attrRaw[oRow.end], shape: src.lineShape[oRow.end], ident: false, cell: lastCell });
+        if (!oRow || oRow.end !== outLines.length) same = false;
+        if (oRow && oRow.end != null) outLines.push({ bytes: src.lines[oRow.end], attrRec: src.attrRaw[oRow.end], shape: src.lineShape[oRow.end], ident: false, cell: lastCell, origCell: src.lineCell[oRow.end] });
         else { const chr = oRow ? oRow.cells[0].char : cellCharId(); outLines.push({ bytes: Uint8Array.of(0x12), attrRec: null, attrs: [chr], shape: rowShape, ident: false, cell: lastCell }); }
         const rec = orig && orig.rowRecs && orig.rowRecs[ri] ? orig.rowRecs[ri].slice() : ROW_T.slice();
-        rec[2] = firstCell; rec[3] = lastCell;
+        rec[0] = 1; rec[2] = firstCell; rec[3] = lastCell;
         rec[6] = ri > 0 ? rowNo - 1 : -1; rec[7] = ri < it.rows.length - 1 ? rowNo + 1 : -1;
-        rec[16] = rowCounter + 1; rec[17] = rowCounter + nCols + 2; rowCounter = rec[17];
+        if (!(orig && orig.rowRecs && orig.rowRecs[ri])) { rec[16] = -1; rec[17] = -1; } // NK-Editor leaves these at -1 for rows it has not laid out
         rowRecs.push(rec);
       });
+      if (same) tablesSeen.push(k); else tablesVerbatim = false;
     }
+    let lastKind = '';
     for (const it of items) {
+      const kindNow = it.kind;
+      if (it.kind === 't' && lastKind === 't') outLines.push({ bytes: Uint8Array.of(0x15), attrRec: null, attrs: [0], shape: 5, ident: false }); // keep a paragraph between two tables
+      lastKind = kindNow;
       if (it.kind === 't') {
         if (tA) { await writeTable(it); prevSig = ''; continue; }
         warn.add('표(이 파일의 표 구조를 읽지 못해 칸을 띄어 쓴 글로 바뀜)');
-        it.rows.forEach((row) => { const bytes = []; row.forEach((c, i) => { if (i) bytes.push(0x20, 0x20); c.paras.forEach((rs, j) => { if (j) bytes.push(0x20); bytes.push(...encRuns(rs)); }); }); bytes.push(0x15); wrap(bytes, bytes.map(() => 0), 70, 78).forEach((pt) => outLines.push({ bytes: Uint8Array.from(pt.bytes), attrRec: null, attrs: pt.attrs, shape: 5, ident: false })); });
+        it.rows.forEach((row) => { const bytes = [], at = []; row.forEach((c, i) => { if (i) { bytes.push(0x20, 0x20); at.push(0, 0); } c.paras.forEach((rs, j) => { if (j) { bytes.push(0x20); at.push(0); } const e = encRuns(rs, 0); bytes.push(...e.bytes); at.push(...e.attrs); }); }); bytes.push(0x15); at.push(0); wrap(bytes, at, 70, 78).forEach((pt) => outLines.push({ bytes: Uint8Array.from(pt.bytes), attrRec: null, attrs: pt.attrs, shape: 5, ident: false })); });
         continue;
       }
       if (it.kind === 'pb') {
@@ -832,17 +915,17 @@
         continue;
       }
       // signature of the current paragraph
-      let sig = '', hasFmt = false;
+      let sig = '';
       for (const r of it.runs) {
         if (r.img) { sig += '\uFFFC' + (r.img.getAttribute('data-hlt-obj') || 'new'); continue; }
         sig += r.text;
-        if (r.f.b || r.f.i || r.f.u || r.f.sup || r.f.sub) hasFmt = true;
       }
+      const fsig = runsFsig(it.runs);
       const k = it.src != null ? +it.src : -1;
       const orig = src.items[k];
       const plain = sig.replace(/\uFFFC\w+/g, '');
       const ident = /^【[^】]+】$/.test(plain.trim()) && !/\uFFFC/.test(sig);
-      if (orig && orig.kind === 'p' && orig.sig === sig && !hasFmt) {
+      if (orig && orig.kind === 'p' && orig.fsig === fsig) {
         // unchanged: original lines, object numbers and shapes
         let picsOK = true;
         for (const r of it.runs) if (r.img) { const id = await objFor(r.img); if (String(id) !== r.img.getAttribute('data-hlt-obj')) picsOK = false; }
@@ -855,8 +938,8 @@
       const bytes = [], attrs = [];
       for (const r of it.runs) {
         if (r.img) { const id = await objFor(r.img); bytes.push(0x5f); attrs.push(id); continue; }
-        if (r.f.b || r.f.i || r.f.u || r.f.sup || r.f.sub) ['b', 'i', 'u', 'sup', 'sub'].forEach((x) => r.f[x] && fmtUsed.add(x));
-        for (const ch of r.text) { const e = encChar(ch, bad); e.forEach((x) => { bytes.push(x); attrs.push(0); }); }
+        const id = charFor(0, flOf(r.f));
+        for (const ch of r.text) { const e = encChar(ch, bad); e.forEach((x) => { bytes.push(x); attrs.push(id); }); }
       }
       bytes.push(0x15); attrs.push(0);
       const name = plain.trim();
@@ -875,7 +958,6 @@
       parts.forEach((pt, j) => outLines.push({ bytes: Uint8Array.from(pt.bytes), attrRec: null, attrs: pt.attrs, shape, ident: ident && j === 0, name, uniform: shape !== 5 && pt.attrs.every((a) => a === pt.attrs[0]) }));
     }
     if (bad.size) warn.add('HLT에 쓸 수 없는 글자(?로 바뀜): ' + Array.from(bad).slice(0, 12).join(' '));
-    if (fmtUsed.size) warn.add('글자 모양(' + Array.from(fmtUsed).map((x) => ({ b: '굵게', i: '기울임', u: '밑줄', sup: '위첨자', sub: '아래첨자' })[x]).join('·') + ')은 아직 HLT에 반영되지 않아 보통 글자로 저장됨');
     // identifiers (structure window)
     const idents = outLines.filter((l) => l.ident);
     const names = idents.map((l) => l.name);
@@ -903,7 +985,9 @@
       B.u32(l.bytes.length); l.attrs.forEach((a) => B.u32(a));
     });
     B.bytes([0xbf]).u32(objRaw.length); objRaw.forEach((r) => B.bytes(r));
-    B.bytes([0xbf]); outLines.forEach((l) => B.u32(l.shape).u32(l.cell || 0).u32(0));
+    const origTables = src.items.map((x, i) => (x.kind === 't' ? i : -1)).filter((i) => i >= 0);
+    const verbatim = tablesVerbatim && tablesSeen.length === origTables.length && tablesSeen.every((k, i) => k === origTables[i]);
+    B.bytes([0xbf]); outLines.forEach((l) => B.u32(l.shape).u32((verbatim ? l.origCell : l.cell) || 0).u32(0));
     if (tA) {
       const sec = (recs) => { B.bytes([0xbf]).u32(recs.length); recs.forEach((r) => B.bytes(r)); };
       const recBytes = (a) => { const r = new Uint8Array(80); const dv = new DataView(r.buffer); a.forEach((v, i) => dv.setInt32(i * 4, v, true)); return r; };
@@ -911,8 +995,11 @@
       sec(tA.s1);
       // the second list keeps the index of the last line
       sec(tA.s2.map((r, i) => { if (i || r.length < 36) return r; const c = r.slice(); new DataView(c.buffer).setUint32(32, outLines.length - 1, true); return c; }));
-      sec([tA.rows[0] || recBytes([1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -1, -1, 0, 0])].concat(rowRecs.map(recBytes)));
-      sec([tA.cells[0] || recBytes([1].concat(new Array(19).fill(0)))].concat(cellRecs.map(recBytes)));
+      if (verbatim) { sec(tA.rows); sec(tA.cells); }
+      else {
+        sec([tA.rows[0] || recBytes([1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -1, -1, 0, 0])].concat(rowRecs.map(recBytes)));
+        sec([tA.cells[0] || recBytes([1].concat(new Array(19).fill(0)))].concat(cellRecs.map(recBytes)));
+      }
       sec(tA.s5);
       sec(tA.styles);
     } else B.bytes(src.tailA);
