@@ -1426,6 +1426,7 @@ ${forPrint ? '.doc ' : ''}a{color:#0563c1;text-decoration:underline}
         return;
       }
       if (ext === 'hwpx') return this.loadHwpx(data);
+      if (ext === 'hlt') return this.loadHlt(data);
       await OL.need('word');
       const zip = await JSZip.loadAsync(data);
       const meta = await readDocxMeta(zip);
@@ -1520,6 +1521,23 @@ ${forPrint ? '.doc ' : ''}a{color:#0563c1;text-decoration:underline}
       this.hf.firstOnly = !!hf.firstOnly;
       this.hf.other = hf.firstOnly ? hf.other || { header: [], footer: [] } : null;
       if (r.warn.length) this.importWarn = `이 문서의 ${r.warn.join('·')}은(는) 간단한 형태로 표시되거나 저장 시 빠질 수 있습니다.`;
+      this.applyPage();
+      this.resetUndo();
+      this.layoutSoon();
+    }
+    /** 지식재산처 전자문서(.HLT) — 읽기 전용으로 불러와 다른 형식으로 저장 */
+    async loadHlt(data) {
+      await OL.need('hlt');
+      const r = await OL.hlt.read(data, { registerImage: (bytes, mime) => this.registerImage(bytes, mime) });
+      Object.assign(this.def, r.def);
+      Object.assign(this.page, r.page);
+      this.body.innerHTML = r.html;
+      this.headerEl.innerHTML = ''; this.footerEl.innerHTML = '';
+      this.hf.header = false; this.hf.footer = false;
+      this.hf.pageNum = r.pageNum || null;
+      this.hf.firstOnly = false; this.hf.other = null;
+      this.hltMeta = r.meta;
+      if (r.warn.length) this.importWarn = `이 HLT 파일의 ${r.warn.join('·')}은(는) 간단한 형태로 표시됩니다.`;
       this.applyPage();
       this.resetUndo();
       this.layoutSoon();

@@ -74,7 +74,7 @@
       inner.append(
         h('div', { class: 'home-head' }, h('h1', { text: '무엇을 만들까요?' }), h('p', { text: '문서·스프레드시트·프레젠테이션을 열고, 작성하고, 저장하세요. 파일을 이 창으로 끌어다 놓아도 열립니다.' })),
         h('div', { class: 'new-cards' },
-          card('word', '새 문서', '보고서·공문·회의록 (.docx·.hwpx)'),
+          card('word', '새 문서', '보고서·공문·회의록 (.docx·.hwpx·.HLT)'),
           card('excel', '새 스프레드시트', '표·계산·차트 (.xlsx)'),
           card('ppt', '새 프레젠테이션', '발표 슬라이드 (.pptx)'),
           h('button', { class: 'new-card t-open', onclick: () => this.openPicker() }, h('span', { class: 'nc-ic', html: OL.icon('open') }), h('b', { text: '파일 열기' }), h('span', { text: 'Ctrl+O · 끌어다 놓기' }))),
