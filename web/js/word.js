@@ -1153,7 +1153,14 @@ ${forPrint ? '.doc ' : ''}a{color:#0563c1;text-decoration:underline}
     symbolMenu() {
       const wrap = h('div', { class: 'symgrid' });
       SYMBOLS.forEach((s) => wrap.appendChild(h('button', { text: s, onclick: () => { OL.closeMenus(); this.restoreSel(this._menuSel); this.insertText(s); } })));
-      return wrap;
+      const more = h('div', { class: 'symmore' }, h('button', { class: 'btn', text: '특수 문자 더 보기… (Ctrl+F10)', onclick: () => { OL.closeMenus(); this.restoreSel(this._menuSel); this.openCharmap(); } }));
+      return h('div', {}, wrap, more);
+    }
+    /** 특수 문자 창 (KS X 1001 분류) — 창을 연 채로 여러 글자를 넣을 수 있다 */
+    async openCharmap() {
+      await OL.need('charmap');
+      let sel = this.saveSel();
+      OL.charmap.open((c) => { this.restoreSel(sel); this.insertText(c); sel = this.saveSel(); });
     }
 
     /* ----- keyboard / paste ----- */
@@ -1170,6 +1177,10 @@ ${forPrint ? '.doc ' : ''}a{color:#0563c1;text-decoration:underline}
       if (k === 'Ctrl+J') { e.preventDefault(); this.align('justify'); return; }
       if (k === 'Ctrl+K') { e.preventDefault(); this.insertLink(); return; }
       if (k === 'Ctrl+Enter') { e.preventDefault(); this.insertPageBreak(); return; }
+      if (k === 'Ctrl+Shift+=' || k === 'Ctrl+Shift++') { e.preventDefault(); this.exec('superscript'); return; }
+      if (k === 'Ctrl+=' || k === 'Ctrl+,') { e.preventDefault(); this.exec('subscript'); return; }
+      if (k === 'Ctrl+.') { e.preventDefault(); this.exec('superscript'); return; }
+      if (k === 'F10' && e.ctrlKey || k === 'Ctrl+F10') { e.preventDefault(); this.openCharmap(); return; }
       if (k === 'Ctrl+Shift+>' || k === 'Ctrl+Shift+.' || k === 'Ctrl+]') { e.preventDefault(); this.growFont(1); return; }
       if (k === 'Ctrl+Shift+<' || k === 'Ctrl+Shift+,' || k === 'Ctrl+[') { e.preventDefault(); this.growFont(-1); return; }
       if (k === 'Ctrl+Alt+1' || k === 'Ctrl+Alt+2' || k === 'Ctrl+Alt+3') { e.preventDefault(); this.formatBlock('h' + k.slice(-1)); return; }
@@ -1537,6 +1548,7 @@ ${forPrint ? '.doc ' : ''}a{color:#0563c1;text-decoration:underline}
       this.hf.pageNum = r.pageNum || null;
       this.hf.firstOnly = false; this.hf.other = null;
       this.hltMeta = r.meta;
+      this.hltSrc = r.src;
       if (r.warn.length) this.importWarn = `이 HLT 파일의 ${r.warn.join('·')}은(는) 간단한 형태로 표시됩니다.`;
       this.applyPage();
       this.resetUndo();
@@ -1577,6 +1589,7 @@ ${forPrint ? '.doc ' : ''}a{color:#0563c1;text-decoration:underline}
     }
     async toBlob(fmt) {
       if (fmt === 'hwpx') { await OL.need('hwpx'); return OL.hwpx.write(this, { title: this.tab && this.tab.title }); }
+      if (fmt === 'hlt') { await OL.need('hlt'); const r = await OL.hlt.write(this); this.lastSaveWarn = r.warn; return new Blob([r.bytes], { type: 'application/octet-stream' }); }
       if (fmt === 'txt') return new Blob(['﻿' + this.plainText()], { type: 'text/plain;charset=utf-8' });
       if (fmt === 'html') return new Blob([this.printHTML()], { type: 'text/html;charset=utf-8' });
       await OL.need('word');
@@ -1860,8 +1873,8 @@ ${docCSS(this.def, true)}
                   { t: 'btn', id: 'italic', icon: 'italic', title: '기울임꼴 (Ctrl+I)', cmd: () => E.exec('italic') },
                   { t: 'btn', id: 'underline', icon: 'underline', title: '밑줄 (Ctrl+U)', cmd: () => E.exec('underline') },
                   { t: 'btn', id: 'strike', icon: 'strike', title: '취소선', cmd: () => E.exec('strikeThrough') },
-                  { t: 'btn', id: 'sup', icon: 'sup', title: '위 첨자', cmd: () => E.exec('superscript') },
-                  { t: 'btn', id: 'sub', icon: 'sub', title: '아래 첨자', cmd: () => E.exec('subscript') },
+                  { t: 'btn', id: 'sup', icon: 'sup', title: '위 첨자 (Ctrl+Shift+=)', cmd: () => E.exec('superscript') },
+                  { t: 'btn', id: 'sub', icon: 'sub', title: '아래 첨자 (Ctrl+=)', cmd: () => E.exec('subscript') },
                   { t: 'color', id: 'hilite', icon: 'highlight', title: '형광펜', color: '#ffff00', allowNone: true, noneLabel: '형광펜 없음', onPick: (c) => E.setHighlight(c) },
                   { t: 'color', id: 'fore', icon: 'fontcolor', title: '글꼴 색', color: '#c00000', autoLabel: '자동(검정)', onPick: (c) => E.setColor(c) },
                 ] },
@@ -1914,6 +1927,7 @@ ${docCSS(this.def, true)}
                 { t: 'col', items: [
                   { t: 'btn', icon: 'date', label: '날짜', menu: () => [{ label: OL.today(), value: 'iso' }, { label: OL.today('long'), value: 'long' }, { label: 'YYYY. M. D.', value: 'dot' }, { label: '요일 포함', value: 'longday' }, { label: '현재 시각', value: 'time' }], onMenu: (v) => E.insertDate(v) },
                   { t: 'btn', icon: 'symbol', label: '기호', menu: () => { E._menuSel = E.saveSel(); return [{ node: E.symbolMenu() }]; } },
+                  { t: 'btn', icon: 'symbol', label: '특수 문자', title: '특수 문자 창 (Ctrl+F10) — 단위·기호·그리스 문자 등', cmd: () => E.openCharmap() },
                   { t: 'btn', icon: 'hr', label: '가로줄', cmd: () => E.insertHTML('<hr><p><br></p>') },
                 ] },
               ] },
