@@ -102,13 +102,36 @@
       this.recentList.innerHTML = '';
       if (!all.length) { this.recentList.appendChild(h('div', { class: 'empty', text: '아직 연 파일이 없습니다.' })); return; }
       all.forEach((r) => {
-        const row = h('div', { class: 'recent-row ' + (TYPE_INFO[r.type] ? TYPE_INFO[r.type].cls : '') },
+        // the name above, the folder below (the name is already shown); a long folder keeps its start and its end
+        const full = r.ref && r.ref.kind === 'path' ? r.ref.path : '';
+        const folder = full ? full.replace(/[\\/][^\\/]*$/, '') || full : '';
+        const where = folder || (r.ref ? '내 PC · 다시 열 때 권한 확인' : '내려받은 파일 · 다시 열려면 파일 열기를 사용');
+        const row = h('div', { class: 'recent-row ' + (TYPE_INFO[r.type] ? TYPE_INFO[r.type].cls : ''), title: full || r.name },
           h('span', { class: 'rr-ic', html: OL.icon(TYPE_INFO[r.type] ? TYPE_INFO[r.type].icon : 'new') }),
-          h('div', { class: 'rr-main' }, h('b', { text: r.name }), h('span', { text: (r.ref && r.ref.kind === 'path' ? r.ref.path : r.ref ? '내 PC · 다시 열 때 권한 확인' : '내려받은 파일 · 다시 열려면 파일 열기를 사용') })),
+          h('div', { class: 'rr-main' }, h('b', { text: r.name }), h('span', { class: 'rr-path' + (folder ? ' is-path' : ''), 'data-full': where, text: where })),
           h('span', { class: 'rr-time', text: OL.fmtTime(r.time) }),
           h('button', { class: 'icon-btn rr-x', title: '목록에서 제거', html: OL.icon('close'), onclick: async (e) => { e.stopPropagation(); await OL.db.del('recent', r.id); this.renderRecent(); } }));
         row.addEventListener('click', () => this.openRecent(r));
         this.recentList.appendChild(row);
+      });
+      this.fitRecentPaths();
+      if (!this._recentRO && window.ResizeObserver) {
+        let raf = 0;
+        this._recentRO = new ResizeObserver(() => { cancelAnimationFrame(raf); raf = requestAnimationFrame(() => this.fitRecentPaths()); });
+        this._recentRO.observe(this.recentList);
+      }
+    },
+    // shorten a folder that does not fit from its middle: "F:\사무소\…\브라켓#1", the whole path stays in the tooltip
+    fitRecentPaths() {
+      if (!this.recentList) return;
+      this.recentList.querySelectorAll('.rr-path.is-path').forEach((el) => {
+        const full = el.getAttribute('data-full') || '';
+        el.textContent = full;
+        if (!el.clientWidth || el.scrollWidth <= el.clientWidth + 1) return;
+        const cut = (n) => { const keep = full.length - n; const head = Math.max(3, Math.ceil(keep * 0.3)); return full.slice(0, head) + '…' + full.slice(full.length - Math.max(0, keep - head)); };
+        let lo = 1, hi = full.length - 4;
+        while (lo < hi) { const mid = (lo + hi) >> 1; el.textContent = cut(mid); if (el.scrollWidth <= el.clientWidth + 1) hi = mid; else lo = mid + 1; }
+        el.textContent = cut(lo);
       });
     },
     async addRecent(tab) {
